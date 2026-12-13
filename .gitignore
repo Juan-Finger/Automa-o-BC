@@ -1,0 +1,11 @@
+# Dados da empresa e arquivos gerados: NUNCA versionar
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+*.zip
+~$*
+plano/botao_plano_favorito.txt
+_BCs_atualizados/
+Plano_Exportacoes/
+__pycache__/

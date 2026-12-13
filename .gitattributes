@@ -1,0 +1,2 @@
+# Módulos VBA: o editor do VBA importa em Windows-1252 com CRLF; o Git não deve converter
+*.bas -text diff

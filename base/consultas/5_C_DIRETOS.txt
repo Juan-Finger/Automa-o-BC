@@ -1,0 +1,12 @@
+// C_DIRETOS – carregar em Tabela (aba C_DIRETOS).
+let
+    Colunas = {"Documento", "Competência", "Data de entrada", "Natureza", "Gerador", "Valor", "Unidade",
+               "Código Conta", "Conta", "Código Centro de custo", "Centro de custo", "Projeto", "Histórico",
+               "Estrutura da conta gerencial", "Nome da conta gerencial"},
+    Plano = Table.SelectRows(Plano_Docs, each [Situação] = "OK" and [Destino] = "C_DIRETOS"),
+    Ajustes = Table.SelectRows(Ajustes_Manuais, each [Destino] = "C_DIRETOS"),
+    Junto = Table.Combine({Plano, Ajustes}),
+    Ordem = Table.SelectColumns(Junto, {"Unidade BC"} & Colunas & {"Arquivo"}, MissingField.UseNull),
+    Classif = Table.Sort(Ordem, {{"Unidade BC", Order.Ascending}, {"Competência", Order.Ascending}, {"Documento", Order.Ascending}})
+in
+    Classif

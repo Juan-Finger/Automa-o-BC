@@ -1,0 +1,1232 @@
+Attribute VB_Name = "modAtualizarBCs"
+Option Explicit
+Private Const TOL As Double = 0.05
+'==========================================================================================
+' Atualizar BCs - v1
+' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
+' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
+' C_DIRETOS deste arquivo (Base_Plano_CD).
+'
+' Concilia por documento (Documento + Conta + Competência), só nas contas da aba CONTAS:
+'   IGUAL: linhas do BC ficam como estão (rateio entre clientes e NOME preservados)
+'   NOVO: linhas do Plano entram no fim da tabela (NOME em branco para preencher)
+'   DIFERENTE: linhas do BC saem e entram as do Plano (NOME devolvido quando dá)
+'   REMOVIDO: doc que não está mais no Plano sai do BC
+' Linhas de outras contas, abas, fórmulas, tabelas dinâmicas e Principal não são tocadas.
+'
+' Modo CÓPIA (padrão): o BC original não é alterado; grava <nome>_ATUALIZADO_<data>.xlsx
+' na pasta de saída. Modo ORIGINAL: copia o BC para a pasta de saída (backup) e salva por cima.
+' Só usa recursos do próprio Excel/VBA (sem Shell, sem ADODB, sem CreateObject).
+'==========================================================================================
+
+Private Const COLS_PLANO As String = "Documento|Competência|Data de entrada|Natureza|Gerador|Valor|Unidade|Histórico|Código Conta|Conta|Código Centro de custo|Centro de custo|Projeto|Estrutura da conta gerencial|Nome da conta gerencial"
+' posições na lista acima
+Private Const P_DOC As Long = 1, P_COMP As Long = 2, P_DATA As Long = 3, P_VALOR As Long = 6
+Private Const P_CONTA As Long = 9, P_ESTR As Long = 14
+
+Private mNomes() As String          ' 1..15 nomes das colunas do Plano
+Private mLog() As Variant           ' linhas do log (1..n, 1..11)
+Private mNLog As Long
+Private mModo As String, mPastaSaida As String, mCarimbo As String, mAgora As Date
+Private mPastaBCs As String, mMes As String, mMesAuto As Boolean, mPastaBase As String
+Private mLimComp As Long              ' 1º dia do mês seguinte ao do BC (0 = sem limite)
+
+Public Sub AtualizarBCs()
+    Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
+    Dim contasOR As String, contasCD As String, contasROL As String
+    Dim i As Long, nSel As Long, unidade As String, caminho As String, status As String
+    Dim cU As Long, cArq As Long, cAtu As Long, cStatus As Long, cData As Long
+    Dim calcAnt As XlCalculation
+
+    mNomes = Split("|" & COLS_PLANO, "|")
+    mAgora = Now
+    mCarimbo = Format$(mAgora, "yyyymmdd_hhnn")
+    If Not PrepararPastaBase() Then Exit Sub
+
+    Set loBCS = AcharTabela(ThisWorkbook, "T_BCS")
+    Set loOR = AcharTabelaBase("OUTRAS_RECEITAS")
+    Set loCD = AcharTabelaBase("C_DIRETOS")
+    Set loROL = AcharTabelaBase("ROL")          ' opcional: sem a consulta ROL, a aba ROL dos BCs não é mexida
+    If loBCS Is Nothing Then MsgBox "Não achei a tabela T_BCS (aba BCS).", vbCritical: Exit Sub
+    If loOR Is Nothing Or loCD Is Nothing Then
+        MsgBox "Não achei as tabelas OUTRAS_RECEITAS e/ou C_DIRETOS deste arquivo." & vbLf & _
+               "Monte as consultas (LEIA-ME) e carregue as duas como Tabela.", vbCritical
+        Exit Sub
+    End If
+
+    mModo = UCase$(Trim$(ParamValor("Modo de gravação")))
+    If mModo <> "ORIGINAL" Then mModo = "CÓPIA"
+    ' pasta dos BCs do mês ({AAAA}, {AAAA.MM}, {AAMM})
+    mPastaBCs = ResolverPastaBCs()
+    If mPastaBCs <> "" Then
+        If Dir$(mPastaBCs, vbDirectory) = "" Then
+            MsgBox "A pasta dos BCs do mês " & mMes & " não existe:" & vbLf & mPastaBCs & vbLf & vbLf & _
+                   "Confira 'Pasta dos BCs' e 'Mês dos BCs' na aba PARAMETROS.", vbCritical
+            Exit Sub
+        End If
+    End If
+    mPastaSaida = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de saída (cópias e backups)"))))
+    If mPastaSaida = "" Then mPastaSaida = ThisWorkbook.Path & "\BCs_atualizados"
+    If Right$(mPastaSaida, 1) <> "\" Then mPastaSaida = mPastaSaida & "\"
+    If Not CriarPasta(mPastaSaida) Then MsgBox "Não consegui criar a pasta de saída:" & vbLf & mPastaSaida, vbCritical: Exit Sub
+
+    cU = IdxCol(loBCS, "Unidade BC"): cArq = IdxCol(loBCS, "Arquivo do BC")
+    cAtu = IdxCol(loBCS, "Atualizar"): cStatus = IdxCol(loBCS, "Status"): cData = IdxCol(loBCS, "Última atualização")
+    If cU * cArq * cAtu * cStatus * cData = 0 Then MsgBox "A tabela T_BCS precisa das colunas Unidade BC, Arquivo do BC, Atualizar, Última atualização e Status.", vbCritical: Exit Sub
+    If loBCS.DataBodyRange Is Nothing Then MsgBox "A tabela T_BCS está vazia.", vbExclamation: Exit Sub
+    For i = 1 To loBCS.ListRows.Count
+        If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then nSel = nSel + 1
+    Next i
+    If nSel = 0 Then MsgBox "Nenhum BC com Atualizar = SIM na aba BCS.", vbExclamation: Exit Sub
+
+    If MsgBox("Atualizar " & nSel & " BC(s) com os dados deste arquivo?" & vbLf & vbLf & _
+              "Modo: " & mModo & IIf(mModo = "CÓPIA", " (os BCs originais não são alterados)", " (backup antes de salvar por cima)") & vbLf & _
+              IIf(mPastaBCs <> "", "BCs do mês " & mMes & IIf(mMesAuto, " (pasta mais recente)", "") & ":" & vbLf & mPastaBCs & vbLf, "") & _
+              "Saída: " & mPastaSaida & vbLf & vbLf & _
+              "Antes, este arquivo vai fazer Atualizar Tudo (leva alguns segundos).", vbOKCancel + vbQuestion, "Atualizar BCs") <> vbOK Then Exit Sub
+
+    ' 1) atualiza as consultas deste arquivo
+    If Not AtualizarConsultas() Then Exit Sub
+    If ContarLinhas("EXCECOES") > 0 Then
+        If MsgBox("A aba EXCECOES tem " & ContarLinhas("EXCECOES") & " linha(s) (unidade sem de-para ou conta fora da lista)." & vbLf & _
+                  "Essas linhas NÃO vão para os BCs. Continuar mesmo assim?", vbYesNo + vbExclamation) <> vbYes Then
+            Application.StatusBar = False: Exit Sub
+        End If
+    End If
+
+    contasOR = ContasDoDestino("OUTRAS RECEITAS")
+    contasCD = ContasDoDestino("C_DIRETOS")
+    contasROL = ContasDoDestino("ROL")
+
+    ReDim mLog(1 To 11, 1 To 1): mNLog = 0
+    calcAnt = Application.Calculation
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+    On Error GoTo Falhou
+
+    For i = 1 To loBCS.ListRows.Count
+        If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then
+            unidade = Trim$(Txt(loBCS.DataBodyRange.Cells(i, cU).Value))
+            caminho = ResolverArquivo(MontarCaminho(Txt(loBCS.DataBodyRange.Cells(i, cArq).Value)))
+            Application.StatusBar = "Atualizando " & unidade & "..."
+            status = AtualizarUmBC(unidade, caminho, loOR, loCD, loROL, contasOR, contasCD, contasROL)
+            loBCS.DataBodyRange.Cells(i, cStatus).Value = status
+            loBCS.DataBodyRange.Cells(i, cData).Value = mAgora
+        End If
+    Next i
+
+Limpeza:
+    On Error Resume Next
+    Application.Calculation = calcAnt
+    Application.ScreenUpdating = True
+    Application.EnableEvents = True
+    Application.DisplayAlerts = True
+    Application.StatusBar = False
+    GravarLog
+    On Error GoTo 0
+    ThisWorkbook.Worksheets("BCS").Activate
+    MsgBox "Pronto. Veja a coluna Status na aba BCS e o detalhe por conta e mês na aba LOG_BC." & vbLf & _
+           IIf(mModo = "CÓPIA", "Os arquivos atualizados estão em: " & mPastaSaida, "Backups em: " & mPastaSaida), vbInformation, "Atualizar BCs"
+    Exit Sub
+Falhou:
+    MsgBox "Erro inesperado: " & Err.Description, vbCritical
+    Resume Limpeza
+End Sub
+
+'------------------------------------------------------------------------------------------
+' Só atualiza as consultas deste arquivo (sem mexer nos BCs).
+Public Sub AtualizarBase()
+    If Not PrepararPastaBase() Then Exit Sub
+    If Not AtualizarConsultas() Then Application.StatusBar = False: Exit Sub
+    Application.StatusBar = False
+    MsgBox "Base atualizada." & vbLf & "Pasta deste arquivo: " & mPastaBase & vbLf & _
+           "Exportações lidas de: " & Absoluto(ParamValor("Pasta das exportações")), vbInformation, "Atualizar Base"
+End Sub
+
+' Atualiza as consultas UMA A UMA, em primeiro plano (sem Atualizar Tudo / espera assíncrona,
+' que travavam o Excel). Salvamento Automático fica desligado durante a atualização.
+Private Function AtualizarConsultas() As Boolean
+    Dim cn As WorkbookConnection, n As Long, i As Long, t0 As Single, autoAnt As Boolean, temAuto As Boolean
+    On Error Resume Next
+    autoAnt = ThisWorkbook.AutoSaveOn: temAuto = (Err.Number = 0): Err.Clear
+    If temAuto And autoAnt Then ThisWorkbook.AutoSaveOn = False
+    On Error GoTo 0
+    n = ThisWorkbook.Connections.Count
+    For Each cn In ThisWorkbook.Connections
+        i = i + 1
+        If cn.Type = xlConnectionTypeOLEDB Then
+            ' só as que carregam em planilha; as "somente conexão" são calculadas por dentro delas
+            If cn.RefreshWithRefreshAll Then
+                Application.StatusBar = "Atualizando a Base: " & cn.Name & " (" & i & " de " & n & ")..."
+                DoEvents
+                t0 = Timer
+                On Error GoTo Falhou
+                cn.OLEDBConnection.BackgroundQuery = False
+                If TemPlanilha(cn) Then cn.Refresh
+                On Error GoTo 0
+                Debug.Print cn.Name, Format$(Timer - t0, "0.0") & " s"
+            End If
+        End If
+    Next cn
+    AtualizarConsultas = True
+Sair:
+    On Error Resume Next
+    If temAuto And autoAnt Then ThisWorkbook.AutoSaveOn = True
+    Application.StatusBar = False
+    Exit Function
+Falhou:
+    MsgBox "A consulta '" & cn.Name & "' deu erro ao atualizar:" & vbLf & vbLf & Err.Description & vbLf & vbLf & _
+           "Abra Dados > Consultas e Conexões, clique duas vezes nela e veja a etapa com erro.", vbCritical, "Atualizar Base"
+    Resume Sair
+End Function
+
+' a conexão tem tabela carregada em alguma planilha? (somente conexão = não)
+Private Function TemPlanilha(cn As WorkbookConnection) As Boolean
+    Dim r As Variant
+    On Error Resume Next
+    r = cn.Ranges.Count
+    TemPlanilha = (Err.Number = 0 And r > 0)
+    On Error GoTo 0
+End Function
+
+' Descobre a pasta local deste arquivo (também quando aberto do SharePoint/OneDrive)
+' e grava em PARAMETROS > "Pasta da Base (automático)", que as consultas usam.
+Private Function PrepararPastaBase() As Boolean
+    mPastaBase = PastaDaBase()
+    If mPastaBase = "" Then
+        MsgBox "Não consegui descobrir a pasta local deste arquivo (" & ThisWorkbook.Path & ")." & vbLf & vbLf & _
+               "Abra a Base pela pasta sincronizada no Explorador de Arquivos (não pelo navegador) " & _
+               "ou preencha caminhos completos na aba PARAMETROS.", vbCritical, "Pasta da Base"
+        Exit Function
+    End If
+    DefinirParam "Pasta da Base (automático)", mPastaBase
+    PrepararPastaBase = True
+End Function
+
+'------------------------------------------------------------------------------------------
+Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As ListObject, loCD As ListObject, loROL As ListObject, _
+                               contasOR As String, contasCD As String, contasROL As String) As String
+    Dim wb As Workbook, resumo As String, ok1 As Boolean, ok2 As Boolean, ok3 As Boolean, nomeArq As String, destino As String
+    Dim ws As Worksheet, pt As PivotTable, nPivErro As Long, msgErro As String
+    Dim wbAberto As Workbook, usarAberto As Boolean
+    Dim fontes As New Collection, falhaFontes As String, errAntes As Collection, errDepois As Collection, avisoErros As String
+
+    If caminho = "" Or Dir$(caminho) = "" Then
+        AtualizarUmBC = "ARQUIVO NÃO ENCONTRADO: confira o caminho na coluna Arquivo do BC"
+        AddLog unidade, "", "", Empty, 0, 0, 0, 0, "arquivo não encontrado"
+        Exit Function
+    End If
+    nomeArq = Mid$(caminho, InStrRev(caminho, "\") + 1)
+    Set wbAberto = ArquivoAberto(caminho)
+    If Not wbAberto Is Nothing Then
+        If mModo <> "CÓPIA" And Not wbAberto.ReadOnly And Not wbAberto.Saved Then
+            AtualizarUmBC = "O BC ESTÁ ABERTO COM ALTERAÇÕES NÃO SALVAS: salve (ou feche) e rode de novo"
+            Exit Function
+        End If
+        If mModo <> "CÓPIA" And wbAberto.ReadOnly Then
+            AtualizarUmBC = "O BC ESTÁ ABERTO SOMENTE LEITURA: feche e rode de novo"
+            Exit Function
+        End If
+    End If
+
+    On Error GoTo Erro
+    ' cálculo manual ANTES de abrir: o Excel não recalcula o BC com os links externos fechados
+    Application.Calculation = xlCalculationManual
+    DefinirLimiteComp
+    If mModo = "CÓPIA" Then
+        ' trabalha direto na cópia: o BC original nunca é aberto para edição
+        destino = mPastaSaida & SemExtensao(nomeArq) & "_ATUALIZADO_" & mCarimbo & Extensao(nomeArq)
+        If wbAberto Is Nothing Then
+            FileCopy caminho, destino
+        Else
+            wbAberto.SaveCopyAs destino      ' BC aberto: copia como está na tela
+        End If
+        Set wb = Workbooks.Open(Filename:=destino, UpdateLinks:=0)
+    ElseIf wbAberto Is Nothing Then
+        FileCopy caminho, mPastaSaida & SemExtensao(nomeArq) & "_BACKUP_" & mCarimbo & Extensao(nomeArq)
+        Set wb = Workbooks.Open(Filename:=caminho, UpdateLinks:=0)
+    Else
+        wbAberto.SaveCopyAs mPastaSaida & SemExtensao(nomeArq) & "_BACKUP_" & mCarimbo & Extensao(nomeArq)
+        Set wb = wbAberto: usarAberto = True
+    End If
+    Set errAntes = ContarErros(wb)
+
+    ' abre (só leitura) os arquivos ligados ao BC (A01_..._DRE_REAL, BASE NOMES...):
+    ' SOMASES em arquivo fechado vira #VALOR! e isso se espalha pela Principal e pela DRE
+    falhaFontes = AbrirFontes(wb, fontes)
+
+    ok1 = ProcessarTabela(wb, "T_OutrasReceitas", "OUTRAS RECEITAS", loOR, unidade, contasOR, resumo)
+    ok2 = ProcessarTabela(wb, "C_Diretos", "C_DIRETOS", loCD, unidade, contasCD, resumo)
+    ok3 = True
+    If Not loROL Is Nothing And contasROL <> "|" Then
+        ' a tabela da aba ROL tem nomes diferentes nos BCs (T_ROL, _RAZAO, _ROL)
+        ok3 = ProcessarTabela(wb, "T_ROL|_RAZAO|_ROL", "ROL", loROL, unidade, contasROL, resumo)
+    End If
+
+    For Each ws In wb.Worksheets
+        For Each pt In ws.PivotTables
+            On Error Resume Next
+            pt.PivotCache.Refresh
+            If Err.Number <> 0 Then nPivErro = nPivErro + 1: Err.Clear
+            On Error GoTo Erro
+        Next pt
+    Next ws
+    Application.CalculateFull
+    Set errDepois = ContarErros(wb)
+    avisoErros = CompararErros(errAntes, errDepois)
+
+    If usarAberto Then
+        wb.Save                              ' estava aberto: salva e deixa aberto
+    Else
+        wb.Close SaveChanges:=True
+    End If
+    Set wb = Nothing
+    FecharFontes fontes
+    Application.Calculation = xlCalculationAutomatic
+
+    If nPivErro > 0 Then resumo = resumo & " | " & nPivErro & " tabela(s) dinâmica(s) não atualizaram"
+    If falhaFontes <> "" Then
+        resumo = resumo & " | NÃO ABRIU os links: " & falhaFontes
+        AddLog unidade, "", "", Empty, 0, 0, 0, 0, "Links externos que não abriram (fórmulas ligadas a eles podem dar #VALOR!): " & falhaFontes
+    End If
+    If avisoErros <> "" Then
+        resumo = resumo & " | ERROS NOVOS EM FÓRMULAS: " & avisoErros
+        AddLog unidade, "", "", Empty, 0, 0, 0, 0, "Erros novos em fórmulas depois de recalcular: " & avisoErros
+    End If
+    AtualizarUmBC = IIf(ok1 And ok2 And ok3 And falhaFontes = "" And avisoErros = "", "OK", "VER LOG") & " | " & resumo & IIf(mModo = "CÓPIA", " | salvo em " & destino, "")
+    Exit Function
+
+Erro:
+    msgErro = Err.Description
+    Resume Fechar
+Fechar:
+    On Error Resume Next
+    If Not wb Is Nothing And Not usarAberto Then wb.Close SaveChanges:=False
+    If mModo = "CÓPIA" And destino <> "" Then Kill destino   ' cópia incompleta não fica na pasta
+    FecharFontes fontes
+    Application.Calculation = xlCalculationAutomatic
+    If usarAberto Then
+        AtualizarUmBC = "ERRO: " & msgErro & " (o BC aberto pode ter ficado pela metade: feche SEM salvar; o backup está na pasta de saída)"
+    Else
+        AtualizarUmBC = "ERRO: " & msgErro & " (nada foi salvo neste BC)"
+    End If
+    AddLog unidade, "", "", Empty, 0, 0, 0, 0, "ERRO: " & msgErro
+End Function
+
+'------------------------------------------------------------------------------------------
+' Concilia, por documento, a tabela nomeTab do BC com as linhas da unidade na Base.
+' Grupo = Documento + Conta + Competência (só contas da aba CONTAS deste destino).
+'   IGUAL     (mesmo total no BC e no Plano): linhas do BC ficam como estão (rateio e NOME preservados)
+'   NOVO      (só no Plano): linhas do Plano entram no fim da tabela, NOME em branco
+'   DIFERENTE (total mudou): linhas do BC saem, entram as do Plano; NOME devolvido quando dá
+'   REMOVIDO  (só no BC): linhas do BC saem
+' Linhas de outras contas não são tocadas.
+Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As String, src As ListObject, _
+                                 unidade As String, contas As String, ByRef resumo As String) As Boolean
+    Dim lo As ListObject, ws As Worksheet, hdrR As Range, rng As Range
+    Dim vS As Variant, nS As Long, idxS() As Long, sIdx(1 To 15) As Long, sU As Long
+    Dim tIdx(1 To 15) As Long, ehPlano() As Boolean, ehFormula() As Boolean, fCol() As String
+    Dim vOld As Variant, fOld As Variant, oldN As Long, ncol As Long
+    Dim i As Long, j As Long, k As Long, g As Long, conta As String, chave As String
+    Dim gCol As New Collection, nG As Long, cap As Long
+    Dim gSumO() As Double, gSumN() As Double, gNO() As Long, gNN() As Long, gCat() As Long, gDoc() As String, gConta() As String, gComp() As Variant
+    Dim oG() As Long, sG() As Long, apagar() As Boolean, nApagar As Long, addIdx() As Long, nAdd As Long
+    Dim cFull As New Collection, cGrp As New Collection, cAmb As New Collection
+    Dim nForm As Long, nConst As Long, jNome As Long, nNomeVolta As Long, nNomeVazio As Long, achou As Boolean
+    Dim totAnt As New Collection, totDep As New Collection, chaves As New Collection
+    Dim nIg As Long, nNovo As Long, nDif As Long, nRem As Long, linNovo As Long, valNovo As Double
+    Dim curN As Long, falta As Long, saida() As Variant, v As Variant, tinhaTotais As Boolean, obs As String
+    Dim nFora As Long, valFora As Double
+    Dim totPl As New Collection, chavesPl As New Collection, mk As String, somaO As Double, somaN As Double, a As Variant, nMesIg As Long
+
+    Set lo = AcharTabela(wb, nomeTab)
+
+    ' linhas da Base para esta unidade
+    sU = IdxCol(src, "Unidade BC")
+    For k = 1 To 15: sIdx(k) = IdxCol(src, mNomes(k)): Next k
+    If Not src.DataBodyRange Is Nothing Then vS = src.DataBodyRange.Value
+    If Not IsEmpty(vS) Then
+        ReDim idxS(1 To UBound(vS, 1))
+        For i = 1 To UBound(vS, 1)
+            If UCase$(Trim$(Txt(vS(i, sU)))) = UCase$(unidade) Then
+                If ContaNaLista(ContaDaLinha(vS, i, sIdx), contas) Then
+                    If CompNoLimite(vS(i, sIdx(P_COMP))) Then
+                        nS = nS + 1: idxS(nS) = i
+                    Else
+                        nFora = nFora + 1: valFora = valFora + NumOuZero(vS(i, sIdx(P_VALOR)))
+                    End If
+                End If
+            End If
+        Next i
+    End If
+
+    If lo Is Nothing Then
+        If nS > 0 Then
+            resumo = resumo & rotulo & ": BC SEM A TABELA " & nomeTab & " (" & nS & " linhas do Plano ficaram de fora). "
+            AddLog unidade, rotulo, "", Empty, 0, 0, nS, 0, "BC sem a tabela " & nomeTab & ": linhas do Plano não entraram"
+            ProcessarTabela = False
+        Else
+            resumo = resumo & rotulo & ": sem tabela e sem dados. "
+            ProcessarTabela = True
+        End If
+        Exit Function
+    End If
+
+    Set ws = lo.Parent
+    ncol = lo.ListColumns.Count
+    ReDim ehPlano(1 To ncol): ReDim ehFormula(1 To ncol): ReDim fCol(1 To ncol)
+    For k = 1 To 15
+        tIdx(k) = IdxCol(lo, mNomes(k))
+        If tIdx(k) = 0 Then
+            resumo = resumo & rotulo & ": ERRO, a tabela não tem a coluna '" & mNomes(k) & "' (nada mudou nesta aba). "
+            AddLog unidade, rotulo, "", Empty, 0, 0, 0, 0, "ERRO: falta a coluna " & mNomes(k)
+            ProcessarTabela = False
+            Exit Function
+        End If
+        ehPlano(tIdx(k)) = True
+    Next k
+    jNome = IdxCol(lo, "NOME")
+    If jNome = 0 Then jNome = IdxCol(lo, "NOME CLIENTE")
+    If rotulo = "ROL" Then jNome = 0          ' na ROL o CLIENTE sai do Gerador: NOME em branco é normal
+    If jNome > 0 Then
+        If ehPlano(jNome) Then jNome = 0
+    End If
+
+    If Not lo.DataBodyRange Is Nothing Then
+        oldN = lo.ListRows.Count
+        vOld = lo.DataBodyRange.Value
+        fOld = lo.DataBodyRange.FormulaR1C1
+    End If
+
+    ' fórmula de cada coluna extra (a da maioria das linhas)
+    For j = 1 To ncol
+        If Not ehPlano(j) Then
+            nForm = 0: nConst = 0
+            For i = 1 To oldN
+                If Left$(CStr(fOld(i, j)), 1) = "=" Then
+                    nForm = nForm + 1
+                    If fCol(j) = "" Then
+                        fCol(j) = CStr(fOld(i, j))
+                    End If
+                ElseIf CStr(fOld(i, j)) <> "" Then
+                    nConst = nConst + 1
+                End If
+            Next i
+            ehFormula(j) = (nForm > 0 And nForm >= nConst)
+        End If
+    Next j
+
+    ' grupos documento + conta + competência
+    cap = oldN + nS + 1
+    ReDim gSumO(1 To cap): ReDim gSumN(1 To cap): ReDim gNO(1 To cap): ReDim gNN(1 To cap): ReDim gCat(1 To cap)
+    ReDim gDoc(1 To cap): ReDim gConta(1 To cap): ReDim gComp(1 To cap)
+    ReDim oG(1 To oldN + 1): ReDim sG(1 To nS + 1): ReDim apagar(1 To oldN + 1): ReDim addIdx(1 To nS + 1)
+    For i = 1 To oldN
+        If LinhaVazia(vOld, i, tIdx) Then
+            apagar(i) = True: nApagar = nApagar + 1          ' linha em branco sai
+        Else
+            conta = ContaDaLinha(vOld, i, tIdx)
+            If ContaNaLista(conta, contas) And CompNoLimite(vOld(i, tIdx(P_COMP))) Then
+                chave = ChaveGrupo(vOld, i, tIdx, conta)
+                g = IdGrupo(gCol, chave, nG): oG(i) = g
+                If gDoc(g) = "" Then gDoc(g) = Txt(vOld(i, tIdx(P_DOC))): gConta(g) = conta: gComp(g) = vOld(i, tIdx(P_COMP))
+                gSumO(g) = gSumO(g) + NumOuZero(vOld(i, tIdx(P_VALOR))): gNO(g) = gNO(g) + 1
+                Somar totAnt, chaves, conta & "|" & ChaveComp(vOld(i, tIdx(P_COMP))), NumOuZero(vOld(i, tIdx(P_VALOR)))
+            End If
+        End If
+    Next i
+    For i = 1 To nS
+        conta = ContaDaLinha(vS, idxS(i), sIdx)
+        chave = ChaveGrupo(vS, idxS(i), sIdx, conta)
+        g = IdGrupo(gCol, chave, nG): sG(i) = g
+        If gDoc(g) = "" Then gDoc(g) = Txt(vS(idxS(i), sIdx(P_DOC))): gConta(g) = conta: gComp(g) = vS(idxS(i), sIdx(P_COMP))
+        gSumN(g) = gSumN(g) + NumOuZero(vS(idxS(i), sIdx(P_VALOR))): gNN(g) = gNN(g) + 1
+        Somar totPl, chavesPl, conta & "|" & ChaveComp(vS(idxS(i), sIdx(P_COMP))), NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
+    Next i
+    For g = 1 To nG
+        ' 1º o mês: se o total da conta no mês já bate com o Plano, o mês fica como está no BC
+        ' (o BC costuma juntar vários documentos num lançamento por cliente / ratear)
+        mk = gConta(g) & "|" & ChaveComp(gComp(g))
+        somaO = 0: somaN = 0
+        If Existe(totAnt, mk) Then
+            a = totAnt(mk): somaO = a(1)
+        End If
+        If Existe(totPl, mk) Then
+            a = totPl(mk): somaN = a(1)
+        End If
+        If Abs(somaO - somaN) < TOL Then
+            gCat(g) = 1: nIg = nIg + 1
+            If gNO(g) = 0 Or gNN(g) = 0 Or Abs(gSumN(g) - gSumO(g)) >= TOL Then nMesIg = nMesIg + 1
+        ElseIf gNN(g) = 0 Then
+            gCat(g) = 3: nRem = nRem + 1
+        ElseIf gNO(g) = 0 Then
+            gCat(g) = 2: nNovo = nNovo + 1
+        ElseIf Abs(gSumN(g) - gSumO(g)) < TOL Then
+            gCat(g) = 1: nIg = nIg + 1
+        Else
+            gCat(g) = 4: nDif = nDif + 1
+        End If
+    Next g
+
+    ' linhas do BC que saem (removido / diferente); guarda o que era digitado nas diferentes
+    For i = 1 To oldN
+        If oG(i) > 0 Then
+            If gCat(oG(i)) = 3 Or gCat(oG(i)) = 4 Then
+                apagar(i) = True: nApagar = nApagar + 1
+                If gCat(oG(i)) = 4 Then
+                    conta = ContaDaLinha(vOld, i, tIdx)
+                    For j = 1 To ncol
+                        If Not ehPlano(j) Then
+                            If Left$(CStr(fOld(i, j)), 1) <> "=" And CStr(fOld(i, j)) <> "" Then
+                                GuardarSeNovo cFull, j & "#" & ChaveCompleta(vOld, i, tIdx, conta), vOld(i, j)
+                                If Existe(cGrp, j & "#" & oG(i)) Then
+                                    If Txt(Pegar(cGrp, j & "#" & oG(i))) <> Txt(vOld(i, j)) Then GuardarSeNovo cAmb, j & "#" & oG(i), True
+                                Else
+                                    cGrp.Add vOld(i, j), j & "#" & oG(i)
+                                End If
+                            End If
+                        End If
+                    Next j
+                End If
+            Else
+                Somar totDep, chaves, gConta(oG(i)) & "|" & ChaveComp(vOld(i, tIdx(P_COMP))), NumOuZero(vOld(i, tIdx(P_VALOR)))
+            End If
+        End If
+    Next i
+    ' linhas do Plano que entram (novo / diferente)
+    For i = 1 To nS
+        If gCat(sG(i)) = 2 Or gCat(sG(i)) = 4 Then
+            nAdd = nAdd + 1: addIdx(nAdd) = i
+            Somar totDep, chaves, gConta(sG(i)) & "|" & ChaveComp(vS(idxS(i), sIdx(P_COMP))), NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
+            If gCat(sG(i)) = 2 Then linNovo = linNovo + 1: valNovo = valNovo + NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
+        End If
+    Next i
+
+    ' espaço abaixo da tabela (conferido ANTES de mexer)
+    Set hdrR = lo.HeaderRowRange
+    falta = nAdd - nApagar
+    If falta > 0 Then
+        Set rng = hdrR.Offset(oldN + 1).Resize(falta)
+        If Application.WorksheetFunction.CountA(rng) > 0 Then
+            resumo = resumo & rotulo & ": ERRO, há conteúdo logo abaixo da tabela (linhas " & rng.Row & " a " & rng.Row + rng.Rows.Count - 1 & "); nada mudou nesta aba. "
+            AddLog unidade, rotulo, "", Empty, 0, 0, 0, 0, "ERRO: conteúdo abaixo da tabela impede incluir " & nAdd & " linhas"
+            ProcessarTabela = False
+            Exit Function
+        End If
+    End If
+    tinhaTotais = lo.ShowTotals
+    If tinhaTotais Then lo.ShowTotals = False
+    If LimparFiltros(ws) Then resumo = resumo & rotulo & ": filtros da aba foram limpos. "
+
+    ' 1) apaga de baixo para cima
+    For i = oldN To 1 Step -1
+        If apagar(i) Then lo.ListRows(i).Delete
+    Next i
+
+    ' 2) inclui no fim
+    If nAdd > 0 Then
+        If lo.DataBodyRange Is Nothing Then
+            curN = 0
+        Else
+            curN = lo.ListRows.Count
+        End If
+        lo.Resize hdrR.Resize(curN + nAdd + 1)
+        ReDim saida(1 To nAdd, 1 To 1)
+        For k = 1 To 15
+            For i = 1 To nAdd
+                v = vS(idxS(addIdx(i)), sIdx(k))
+                If k = P_CONTA Then v = ContaDaLinha(vS, idxS(addIdx(i)), sIdx)
+                saida(i, 1) = v
+            Next i
+            Set rng = lo.ListColumns(tIdx(k)).DataBodyRange.Rows(curN + 1).Resize(nAdd)
+            If k = P_COMP Or k = P_DATA Or k = P_VALOR Then
+                If curN > 0 Then rng.NumberFormat = lo.ListColumns(tIdx(k)).DataBodyRange.Cells(1, 1).NumberFormat
+            Else
+                rng.NumberFormat = "@"
+            End If
+            EscreverColuna rng, saida
+        Next k
+        For j = 1 To ncol
+            If Not ehPlano(j) Then
+                Set rng = lo.ListColumns(j).DataBodyRange.Rows(curN + 1).Resize(nAdd)
+                If ehFormula(j) Then rng.FormulaR1C1 = fCol(j)
+                For i = 1 To nAdd
+                    achou = False
+                    g = sG(addIdx(i))
+                    If gCat(g) = 4 Then
+                        conta = gConta(g)
+                        chave = j & "#" & ChaveCompleta(vS, idxS(addIdx(i)), sIdx, conta)
+                        If Existe(cFull, chave) Then
+                            PorValor rng.Cells(i, 1), Pegar(cFull, chave): achou = True
+                        ElseIf Existe(cGrp, j & "#" & g) And Not Existe(cAmb, j & "#" & g) Then
+                            PorValor rng.Cells(i, 1), Pegar(cGrp, j & "#" & g): achou = True
+                        End If
+                    End If
+                    If j = jNome Then
+                        If achou Then
+                            nNomeVolta = nNomeVolta + 1
+                        Else
+                            nNomeVazio = nNomeVazio + 1
+                        End If
+                    End If
+                Next i
+            End If
+        Next j
+    End If
+    If tinhaTotais Then lo.ShowTotals = True
+
+    ' log
+    LogTotais unidade, rotulo, chaves, totAnt, totDep
+    For g = 1 To nG
+        If gCat(g) = 3 Or gCat(g) = 4 Then
+            If gCat(g) = 3 Then
+                obs = "REMOVIDO: doc " & gDoc(g) & " não está mais no Plano nesta competência"
+            Else
+                obs = "DIFERENTE: doc " & gDoc(g) & " mudou de valor; linhas do BC trocadas pelas do Plano (refazer rateio se havia)"
+            End If
+            AddLog unidade, rotulo, gConta(g), gComp(g), gNO(g), gSumO(g), gNN(g), gSumN(g), obs
+        End If
+    Next g
+    If jNome > 0 And nNomeVazio > 0 Then AddLog unidade, rotulo, "NOME", Empty, 0, 0, nNomeVazio, 0, nNomeVazio & " linha(s) nova(s) com NOME em branco: preencher no BC (CLIENTE fica #N/D até lá)"
+
+    resumo = resumo & rotulo & ": " & nIg & " doc(s) mantidos (" & nMesIg & " só porque o total do mês já batia); " & nNovo & " novo(s) (" & linNovo & " linhas, R$ " & Format$(valNovo, "#,##0") & "); " & _
+             nDif & " diferente(s); " & nRem & " removido(s)"
+    If jNome > 0 And nAdd > 0 Then resumo = resumo & "; NOME: " & nNomeVolta & " devolvido(s), " & nNomeVazio & " EM BRANCO"
+    If nFora > 0 Then
+        resumo = resumo & "; " & nFora & " linha(s) do Plano com competência depois de " & mMes & " ficaram de fora"
+        AddLog unidade, rotulo, "", Empty, 0, 0, nFora, valFora, "Competência depois do mês do BC (" & mMes & "): linhas do Plano não entraram"
+    End If
+    resumo = resumo & ". "
+    ProcessarTabela = True
+End Function
+
+' tira filtros da aba (tabelas e autofiltro comum): o Excel não apaga linhas de tabela filtrada
+Private Function LimparFiltros(ws As Worksheet) As Boolean
+    Dim t As ListObject
+    On Error Resume Next
+    For Each t In ws.ListObjects
+        If t.ShowAutoFilter Then
+            If t.AutoFilter.FilterMode Then
+                t.AutoFilter.ShowAllData
+                LimparFiltros = True
+            End If
+        End If
+    Next t
+    If ws.FilterMode Then
+        ws.ShowAllData
+        LimparFiltros = True
+    End If
+    On Error GoTo 0
+End Function
+
+'------------------------------------------------------------------------------------------
+' competência: só entra até o mês do BC (pasta 2026.10 -> até out/2026)
+Private Sub DefinirLimiteComp()
+    mLimComp = 0
+    If Len(mMes) = 7 Then
+        If IsNumeric(Left$(mMes, 4)) And IsNumeric(Right$(mMes, 2)) Then
+            mLimComp = CLng(DateSerial(CInt(Left$(mMes, 4)), CInt(Right$(mMes, 2)) + 1, 1))
+        End If
+    End If
+End Sub
+
+Private Function CompNoLimite(c As Variant) As Boolean
+    Dim k As String
+    CompNoLimite = True
+    If mLimComp = 0 Then Exit Function
+    k = ChaveComp(c)
+    If IsNumeric(k) And k <> "" Then CompNoLimite = (CLng(k) < mLimComp)
+End Function
+
+'------------------------------------------------------------------------------------------
+' links externos do BC: abre só leitura os que não estiverem abertos; devolve os que falharam
+Private Function AbrirFontes(wb As Workbook, fontes As Collection) As String
+    Dim links As Variant, i As Long, nome As String, w As Workbook, falhas As String, aberto As Boolean
+    On Error Resume Next
+    links = wb.LinkSources(xlExcelLinks)
+    On Error GoTo 0
+    If IsEmpty(links) Then Exit Function
+    For i = LBound(links) To UBound(links)
+        nome = Mid$(links(i), InStrRev(Replace(links(i), "/", "\"), "\") + 1)
+        nome = DecodificarUrl(nome)
+        aberto = False
+        For Each w In Application.Workbooks
+            If LCase$(w.Name) = LCase$(nome) Then aberto = True: Exit For
+        Next w
+        If Not aberto Then
+            Set w = Nothing
+            On Error Resume Next
+            Set w = Workbooks.Open(Filename:=links(i), UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
+            On Error GoTo 0
+            If w Is Nothing Then
+                falhas = falhas & IIf(falhas = "", "", "; ") & nome
+            Else
+                fontes.Add w
+            End If
+        End If
+    Next i
+    AbrirFontes = falhas
+End Function
+
+Private Sub FecharFontes(fontes As Collection)
+    Dim w As Variant
+    On Error Resume Next
+    For Each w In fontes
+        w.Close SaveChanges:=False
+    Next w
+    Set fontes = New Collection
+    On Error GoTo 0
+End Sub
+
+' células de fórmula com erro, por aba (as abas das tabelas atualizadas ficam de fora:
+' lá o #N/D das linhas com NOME em branco é esperado e já vai para o LOG)
+Private Function ContarErros(wb As Workbook) As Collection
+    Dim ws As Worksheet, n As Long, c As New Collection, t As ListObject, pular As Boolean
+    For Each ws In wb.Worksheets
+        pular = False
+        For Each t In ws.ListObjects
+            If LCase$(t.Name) = "c_diretos" Or LCase$(t.Name) = "t_outrasreceitas" Then pular = True
+        Next t
+        If Not pular Then
+            n = 0
+            On Error Resume Next
+            n = ws.UsedRange.SpecialCells(xlCellTypeFormulas, xlErrors).Count
+            On Error GoTo 0
+            c.Add Array(ws.Name, n), ws.Name
+        End If
+    Next ws
+    Set ContarErros = c
+End Function
+
+Private Function CompararErros(antes As Collection, depois As Collection) As String
+    Dim it As Variant, s As String, a As Long, d As Long, ant As Variant
+    For Each it In depois
+        d = it(1)
+        a = 0
+        If Existe(antes, CStr(it(0))) Then
+            ant = Pegar(antes, CStr(it(0)))
+            a = ant(1)
+        End If
+        If d > a Then s = s & IIf(s = "", "", ", ") & it(0) & " +" & (d - a)
+    Next it
+    CompararErros = s
+End Function
+
+Private Function IdGrupo(col As Collection, chave As String, ByRef nG As Long) As Long
+    If Existe(col, chave) Then
+        IdGrupo = col(chave)
+    Else
+        nG = nG + 1: col.Add nG, chave: IdGrupo = nG
+    End If
+End Function
+
+Private Function ChaveGrupo(v As Variant, i As Long, idx() As Long, conta As String) As String
+    ChaveGrupo = ChaveDoc(v, i, idx, conta) & "|" & ChaveComp(v(i, idx(P_COMP)))
+End Function
+
+'------------------------------------------------------------------------------------------
+' log por conta x competência
+Private Sub Somar(tot As Collection, chaves As Collection, ByVal chave As String, ByVal valor As Double)
+    Dim a As Variant
+    If Not Existe(chaves, chave) Then chaves.Add chave, chave
+    If Existe(tot, chave) Then
+        a = tot(chave): tot.Remove chave
+    Else
+        a = Array(0#, 0#)
+    End If
+    a(0) = a(0) + 1: a(1) = a(1) + valor
+    tot.Add a, chave
+End Sub
+
+Private Sub LogTotais(unidade As String, rotulo As String, chaves As Collection, totAnt As Collection, totDep As Collection)
+    Dim ch As Variant, a As Variant, d As Variant, p As Long, comp As Variant
+    For Each ch In chaves
+        a = Array(0#, 0#): d = Array(0#, 0#)
+        If Existe(totAnt, CStr(ch)) Then a = totAnt(CStr(ch))
+        If Existe(totDep, CStr(ch)) Then d = totDep(CStr(ch))
+        p = InStr(ch, "|")
+        comp = Mid$(ch, p + 1)
+        If IsNumeric(comp) Then comp = CDate(CLng(comp))
+        AddLog unidade, rotulo, Left$(ch, p - 1), comp, a(0), a(1), d(0), d(1), IIf(Abs(d(1) - a(1)) < 0.005, "", "mudou")
+    Next ch
+End Sub
+
+Private Sub AddLog(ByVal unidade As String, ByVal aba As String, ByVal conta As String, ByVal comp As Variant, _
+                   ByVal linA As Double, ByVal valA As Double, ByVal linD As Double, ByVal valD As Double, ByVal obs As String)
+    mNLog = mNLog + 1
+    ReDim Preserve mLog(1 To 11, 1 To mNLog)
+    mLog(1, mNLog) = mAgora: mLog(2, mNLog) = unidade: mLog(3, mNLog) = aba: mLog(4, mNLog) = conta
+    mLog(5, mNLog) = comp: mLog(6, mNLog) = linA: mLog(7, mNLog) = valA: mLog(8, mNLog) = linD
+    mLog(9, mNLog) = valD: mLog(10, mNLog) = valD - valA: mLog(11, mNLog) = obs
+End Sub
+
+Private Sub GravarLog()
+    Dim lo As ListObject, ws As Worksheet, i As Long, j As Long, n0 As Long, arr() As Variant
+    If mNLog = 0 Then Exit Sub
+    Set lo = AcharTabela(ThisWorkbook, "T_LOG")
+    If lo Is Nothing Then Exit Sub
+    Set ws = lo.Parent
+    ' substitui o log anterior
+    If Not lo.DataBodyRange Is Nothing Then n0 = lo.ListRows.Count
+    lo.Resize lo.HeaderRowRange.Resize(mNLog + 1)
+    If n0 > mNLog Then lo.HeaderRowRange.Offset(mNLog + 1).Resize(n0 - mNLog).Clear
+    ReDim arr(1 To mNLog, 1 To 11)
+    For i = 1 To mNLog
+        For j = 1 To 11: arr(i, j) = mLog(j, i): Next j
+    Next i
+    lo.DataBodyRange.Columns(4).NumberFormat = "@"
+    lo.DataBodyRange.Value = arr
+End Sub
+
+'------------------------------------------------------------------------------------------
+' chaves e leitura de linhas
+Private Function ContaDaLinha(v As Variant, i As Long, idx() As Long) As String
+    Dim s As String
+    s = Trim$(Txt(v(i, idx(P_CONTA))))
+    If Len(s) = 8 And IsNumeric(s) Then ContaDaLinha = s: Exit Function
+    ' linha colada fora de ordem: usa a estrutura da conta gerencial (4.1.1.02.1.06 -> 41102106)
+    s = Replace(Trim$(Txt(v(i, idx(P_ESTR)))), ".", "")
+    If Len(s) = 8 And IsNumeric(s) Then ContaDaLinha = s: Exit Function
+    ContaDaLinha = Trim$(Txt(v(i, idx(P_CONTA))))
+End Function
+
+Private Function ChaveComp(c As Variant) As String
+    If IsDate(c) Then
+        ChaveComp = CStr(CLng(DateSerial(Year(CDate(c)), Month(CDate(c)), 1)))
+    ElseIf IsError(c) Then
+        ChaveComp = "#ERRO"
+    ElseIf IsNumeric(c) And CStr(c) <> "" Then
+        ChaveComp = CStr(CLng(c))
+    Else
+        ChaveComp = Trim$(CStr(c))
+    End If
+End Function
+
+Private Function ChaveDoc(v As Variant, i As Long, idx() As Long, conta As String) As String
+    ChaveDoc = UCase$(Application.WorksheetFunction.Trim(Txt(v(i, idx(P_DOC))))) & "|" & conta
+End Function
+
+Private Function ChaveCompleta(v As Variant, i As Long, idx() As Long, conta As String) As String
+    ChaveCompleta = ChaveDoc(v, i, idx, conta) & "|" & Format$(Round(NumOuZero(v(i, idx(P_VALOR))), 2), "0.00") & "|" & ChaveComp(v(i, idx(P_COMP)))
+End Function
+
+Private Function LinhaVazia(v As Variant, i As Long, idx() As Long) As Boolean
+    Dim k As Long
+    For k = 1 To 15
+        If Trim$(Txt(v(i, idx(k)))) <> "" Then Exit Function
+    Next k
+    LinhaVazia = True
+End Function
+
+Private Function Txt(x As Variant) As String
+    If IsError(x) Then Txt = "#ERRO" Else Txt = CStr(x)
+End Function
+
+Private Function NumOuZero(x As Variant) As Double
+    If IsError(x) Then Exit Function
+    If IsNumeric(x) And CStr(x) <> "" Then NumOuZero = CDbl(x)
+End Function
+
+'------------------------------------------------------------------------------------------
+' escrita segura (texto que começa com = ou - não vira fórmula)
+Private Sub EscreverColuna(rng As Range, saida() As Variant)
+    Dim i As Long
+    On Error GoTo UmaAUma
+    rng.Value = saida
+    Exit Sub
+UmaAUma:
+    Resume Continua
+Continua:
+    On Error GoTo 0
+    For i = 1 To rng.Rows.Count
+        PorValor rng.Cells(i, 1), saida(i, 1)
+    Next i
+End Sub
+
+Private Sub PorValor(c As Range, v As Variant)
+    On Error Resume Next
+    c.Value = v
+    If Err.Number <> 0 Then Err.Clear: c.Value = "'" & CStr(v)
+    On Error GoTo 0
+End Sub
+
+'------------------------------------------------------------------------------------------
+' Collection como dicionário
+Private Function Existe(col As Collection, chave As String) As Boolean
+    Dim x As Variant
+    On Error Resume Next
+    x = col(chave)
+    If Err.Number = 0 Then
+        Existe = True
+    Else
+        Err.Clear
+        Set x = col(chave)     ' objetos
+        Existe = (Err.Number = 0)
+    End If
+    On Error GoTo 0
+End Function
+
+Private Function Pegar(col As Collection, chave As String) As Variant
+    Pegar = col(chave)
+End Function
+
+Private Sub GuardarSeNovo(col As Collection, chave As String, v As Variant)
+    On Error Resume Next
+    col.Add v, chave
+    On Error GoTo 0
+End Sub
+
+'------------------------------------------------------------------------------------------
+' utilidades
+' nome pode ser uma lista "T_ROL|_RAZAO|_ROL": vale o primeiro que existir
+Private Function AcharTabela(wb As Workbook, nome As String) As ListObject
+    Dim ws As Worksheet, lo As ListObject, nomes() As String, k As Long
+    nomes = Split(nome, "|")
+    For k = LBound(nomes) To UBound(nomes)
+        For Each ws In wb.Worksheets
+            For Each lo In ws.ListObjects
+                If LCase$(lo.Name) = LCase$(nomes(k)) Then
+                    Set AcharTabela = lo
+                    Exit Function
+                End If
+            Next lo
+        Next ws
+    Next k
+End Function
+
+' conta está na lista "|41102106|3*|"? (item terminado em * = todas as contas que começam assim)
+Private Function ContaNaLista(conta As String, contas As String) As Boolean
+    Dim p() As String, i As Long, pre As String
+    If conta = "" Then Exit Function
+    If InStr(contas, "|" & conta & "|") > 0 Then
+        ContaNaLista = True
+        Exit Function
+    End If
+    If InStr(contas, "*") = 0 Then Exit Function
+    p = Split(contas, "|")
+    For i = LBound(p) To UBound(p)
+        If Len(p(i)) > 1 And Right$(p(i), 1) = "*" Then
+            pre = Left$(p(i), Len(p(i)) - 1)
+            If Left$(conta, Len(pre)) = pre Then
+                ContaNaLista = True
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+' tabela de consulta desta Base: pelo nome da tabela (C_DIRETOS, C_DIRETOS_1...), pela consulta
+' que a carrega ("Consulta - C_DIRETOS" / "Query - C_DIRETOS") ou pela aba de mesmo nome
+Private Function AcharTabelaBase(nome As String) As ListObject
+    Dim ws As Worksheet, lo As ListObject, cx As String
+    Set AcharTabelaBase = AcharTabela(ThisWorkbook, nome)
+    If Not AcharTabelaBase Is Nothing Then Exit Function
+    For Each ws In ThisWorkbook.Worksheets
+        For Each lo In ws.ListObjects
+            cx = ""
+            On Error Resume Next
+            cx = lo.QueryTable.WorkbookConnection.Name
+            On Error GoTo 0
+            If LCase$(lo.Name) Like LCase$(nome) & "_#*" Or LCase$(cx) Like "* - " & LCase$(nome) Then
+                Set AcharTabelaBase = lo: Exit Function
+            End If
+        Next lo
+    Next ws
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(nome)
+    On Error GoTo 0
+    If Not ws Is Nothing Then
+        If ws.ListObjects.Count = 1 Then Set AcharTabelaBase = ws.ListObjects(1)
+    End If
+End Function
+
+Private Function IdxCol(lo As ListObject, nome As String) As Long
+    Dim i As Long, alvo As String
+    alvo = Norm(nome)
+    For i = 1 To lo.ListColumns.Count
+        If Norm(lo.ListColumns(i).Name) = alvo Then IdxCol = i: Exit Function
+    Next i
+End Function
+
+' minúsculas, sem acento, espaços simples; "Cód Conta" = "Código Conta"
+Private Function Norm(ByVal s As String) As String
+    Const COM As String = "áàâãäéèêëíìîïóòôõöúùûüç"
+    Const SEM As String = "aaaaaeeeeiiiiooooouuuuc"
+    Dim i As Long
+    s = LCase$(s)
+    For i = 1 To Len(COM)
+        s = Replace(s, Mid$(COM, i, 1), Mid$(SEM, i, 1))
+    Next i
+    s = Application.WorksheetFunction.Trim(s)
+    If Left$(s, 4) = "cod " Then s = "codigo " & Mid$(s, 5)
+    Norm = s
+End Function
+
+Private Sub DefinirParam(nome As String, valor As String)
+    Dim lo As ListObject, i As Long, cP As Long, cV As Long
+    Set lo = AcharTabela(ThisWorkbook, "T_PARAM")
+    If lo Is Nothing Then Exit Sub
+    If lo.DataBodyRange Is Nothing Then Exit Sub
+    cP = IdxCol(lo, "Parâmetro"): cV = IdxCol(lo, "Valor")
+    For i = 1 To lo.ListRows.Count
+        If Norm(CStr(lo.DataBodyRange.Cells(i, cP).Value)) = Norm(nome) Then
+            If CStr(lo.DataBodyRange.Cells(i, cV).Value) <> valor Then lo.DataBodyRange.Cells(i, cV).Value = valor
+            Exit Sub
+        End If
+    Next i
+End Sub
+
+' caminho relativo (sem C:\ nem \\servidor) = relativo à pasta deste arquivo; aceita ..\
+Private Function Absoluto(ByVal p As String) As String
+    Dim pastaRaiz As String
+    p = Trim$(p)
+    If p = "" Then Exit Function
+    If Mid$(p, 2, 1) = ":" Or Left$(p, 2) = "\\" Then Absoluto = p: Exit Function
+    pastaRaiz = mPastaBase
+    If Left$(p, 2) = ".\" Then p = Mid$(p, 3)
+    Do While Left$(p, 3) = "..\"
+        pastaRaiz = Left$(pastaRaiz, InStrRev(pastaRaiz, "\") - 1): p = Mid$(p, 4)
+    Loop
+    Absoluto = pastaRaiz & "\" & p
+End Function
+
+Private Function PastaDaBase() As String
+    Dim p As String
+    p = ThisWorkbook.Path
+    If LCase$(Left$(p, 4)) = "http" Then p = UrlParaLocal(p)
+    If Right$(p, 1) = "\" Then p = Left$(p, Len(p) - 1)
+    PastaDaBase = p
+End Function
+
+' https://empresa.sharepoint.com/sites/X/Biblioteca/02_Business Control -> pasta sincronizada no PC.
+' Procura em %USERPROFILE%\<pasta>\ e %USERPROFILE%\<pasta>\<pasta> a maior "cauda" do endereço que existir.
+Private Function UrlParaLocal(ByVal url As String) As String
+    Dim s As String, partes() As String, i As Long, k As Long, cauda As String, raiz As String, f As String
+    Dim n1() As String, c1 As Long, cands() As String, nC As Long
+    s = Replace(DecodificarUrl(url), "/", "\")
+    i = InStr(s, ":\\")
+    If i > 0 Then s = Mid$(s, i + 3)
+    partes = Split(s, "\")
+    raiz = Environ$("USERPROFILE")
+    ReDim n1(1 To 200): ReDim cands(1 To 2000)
+    f = Dir$(raiz & "\*", vbDirectory)
+    Do While f <> "" And c1 < 200
+        If f <> "." And f <> ".." And LCase$(f) <> "appdata" Then
+            If EhPasta(raiz & "\" & f) Then c1 = c1 + 1: n1(c1) = raiz & "\" & f
+        End If
+        f = Dir$()
+    Loop
+    For i = 1 To c1
+        If nC < 2000 Then nC = nC + 1: cands(nC) = n1(i)
+        f = Dir$(n1(i) & "\*", vbDirectory)
+        Do While f <> "" And nC < 2000
+            If f <> "." And f <> ".." Then
+                If EhPasta(n1(i) & "\" & f) Then nC = nC + 1: cands(nC) = n1(i) & "\" & f
+            End If
+            f = Dir$()
+        Loop
+    Next i
+    For k = 1 To UBound(partes)
+        cauda = ""
+        For i = k To UBound(partes)
+            If partes(i) <> "" Then cauda = cauda & "\" & partes(i)
+        Next i
+        If cauda <> "" Then
+            For i = 1 To nC
+                ' só aceita a pasta se o próprio arquivo da Base estiver nela (evita casar com outra pasta de mesmo nome)
+                If EhPasta(cands(i) & cauda) Then
+                    If Dir$(cands(i) & cauda & "\" & ThisWorkbook.Name) <> "" Then UrlParaLocal = cands(i) & cauda: Exit Function
+                End If
+            Next i
+        End If
+    Next k
+End Function
+
+Private Function EhPasta(p As String) As Boolean
+    On Error Resume Next
+    EhPasta = ((GetAttr(p) And vbDirectory) = vbDirectory)
+    On Error GoTo 0
+End Function
+
+Private Function DecodificarUrl(ByVal s As String) As String
+    Dim i As Long, r As String, b As Long, b2 As Long, b3 As Long
+    i = 1
+    Do While i <= Len(s)
+        If Mid$(s, i, 1) = "%" And Mid$(s, i + 1, 2) Like "[0-9A-Fa-f][0-9A-Fa-f]" Then
+            b = CLng("&H" & Mid$(s, i + 1, 2))
+            If b < &H80 Then
+                r = r & Chr$(b): i = i + 3
+            ElseIf b >= &HC0 And b < &HE0 And Mid$(s, i + 3, 1) = "%" And Mid$(s, i + 4, 2) Like "[0-9A-Fa-f][0-9A-Fa-f]" Then
+                b2 = CLng("&H" & Mid$(s, i + 4, 2))
+                r = r & ChrW$(((b And &H1F) * 64) Or (b2 And &H3F)): i = i + 6
+            ElseIf b >= &HE0 And Mid$(s, i + 3, 1) = "%" And Mid$(s, i + 6, 1) = "%" And Mid$(s, i + 4, 2) Like "[0-9A-Fa-f][0-9A-Fa-f]" And Mid$(s, i + 7, 2) Like "[0-9A-Fa-f][0-9A-Fa-f]" Then
+                b2 = CLng("&H" & Mid$(s, i + 4, 2)): b3 = CLng("&H" & Mid$(s, i + 7, 2))
+                r = r & ChrW$(((b And &HF) * 4096) Or ((b2 And &H3F) * 64) Or (b3 And &H3F)): i = i + 9
+            Else
+                r = r & "%": i = i + 1
+            End If
+        Else
+            r = r & Mid$(s, i, 1): i = i + 1
+        End If
+    Loop
+    DecodificarUrl = r
+End Function
+
+Private Function ParamValor(nome As String) As String
+    Dim lo As ListObject, i As Long, cP As Long, cV As Long
+    Set lo = AcharTabela(ThisWorkbook, "T_PARAM")
+    If lo Is Nothing Then Exit Function
+    If lo.DataBodyRange Is Nothing Then Exit Function
+    cP = IdxCol(lo, "Parâmetro"): cV = IdxCol(lo, "Valor")
+    For i = 1 To lo.ListRows.Count
+        If Norm(CStr(lo.DataBodyRange.Cells(i, cP).Value)) = Norm(nome) Then ParamValor = CStr(lo.DataBodyRange.Cells(i, cV).Value): Exit Function
+    Next i
+End Function
+
+Private Function ContasDoDestino(destino As String) As String
+    Dim lo As ListObject, i As Long, cC As Long, cD As Long, s As String
+    Set lo = AcharTabela(ThisWorkbook, "T_CONTAS")
+    s = "|"
+    If Not lo Is Nothing Then
+        If Not lo.DataBodyRange Is Nothing Then
+            cC = IdxCol(lo, "Código Conta"): cD = IdxCol(lo, "Destino")
+            For i = 1 To lo.ListRows.Count
+                If Norm(CStr(lo.DataBodyRange.Cells(i, cD).Value)) = Norm(destino) Then s = s & Trim$(CStr(lo.DataBodyRange.Cells(i, cC).Value)) & "|"
+            Next i
+        End If
+    End If
+    ContasDoDestino = s
+End Function
+
+Private Function ContarLinhas(nomeTab As String) As Long
+    Dim lo As ListObject
+    Set lo = AcharTabelaBase(nomeTab)
+    If lo Is Nothing Then Exit Function
+    If lo.DataBodyRange Is Nothing Then Exit Function
+    ContarLinhas = Application.WorksheetFunction.CountA(lo.ListColumns(1).DataBodyRange)
+End Function
+
+' pasta dos BCs: modelo da aba PARAMETROS com o mês informado ou o mais recente que existir
+Private Function ResolverPastaBCs() As String
+    Dim modelo As String, mes As String
+    modelo = Absoluto(ParamValor("Pasta dos BCs"))
+    If modelo = "" Then Exit Function
+    mes = NormMes(ParamValor("Mês dos BCs (AAAA.MM)"))
+    mMesAuto = (mes = "")
+    If mMesAuto And InStr(modelo, "{") > 0 Then mes = MesMaisRecente(modelo)
+    mMes = mes
+    ResolverPastaBCs = TrocarMarcadores(modelo)
+    If Right$(ResolverPastaBCs, 1) <> "\" Then ResolverPastaBCs = ResolverPastaBCs & "\"
+End Function
+
+' "2026.10" / "2026-10" / 2026,1 (número) -> "2026.10"; vazio ou AUTOMÁTICO -> ""
+Private Function NormMes(ByVal s As String) As String
+    s = Trim$(Replace(Replace(s, ",", "."), "-", "."))
+    If s = "" Or UCase$(Left$(s, 4)) = "AUTO" Then Exit Function
+    If Len(s) = 6 And InStr(s, ".") = 5 Then s = s & "0"     ' 2026.10 digitado como número vira 2026,1
+    If Len(s) = 6 And InStr(s, ".") = 0 Then s = Left$(s, 4) & "." & Right$(s, 2)
+    NormMes = s
+End Function
+
+Private Function TrocarMarcadores(ByVal s As String) As String
+    If mMes <> "" Then
+        s = Replace(s, "{AAAA.MM}", mMes, , , vbTextCompare)
+        s = Replace(s, "{AAAA}", Left$(mMes, 4), , , vbTextCompare)
+        s = Replace(s, "{AAMM}", Mid$(mMes, 3, 2) & Right$(mMes, 2), , , vbTextCompare)
+    End If
+    TrocarMarcadores = s
+End Function
+
+' arquivo do BC: só o nome (fica na pasta do mês) ou caminho completo; aceita os marcadores
+Private Function MontarCaminho(ByVal s As String) As String
+    s = TrocarMarcadores(Trim$(s))
+    If s = "" Then Exit Function
+    If InStr(s, "\") = 0 And mPastaBCs <> "" Then s = mPastaBCs & s
+    MontarCaminho = s
+End Function
+
+' procura o mês mais recente (AAAA.MM) cuja pasta resolvida existe
+Private Function MesMaisRecente(modelo As String) As String
+    Dim pastaRaiz As String, f As String, anos() As String, nA As Long, meses() As String, nM As Long
+    Dim i As Long, j As Long, t As String, pasta As String, guardaMes As String
+    pastaRaiz = Left$(modelo, InStr(modelo, "{") - 1)
+    If Right$(pastaRaiz, 1) <> "\" Then pastaRaiz = Left$(pastaRaiz, InStrRev(pastaRaiz, "\"))
+    ReDim anos(1 To 50): ReDim meses(1 To 1000)
+    f = Dir$(pastaRaiz & "*", vbDirectory)
+    Do While f <> ""
+        If f Like "####" And nA < 50 Then nA = nA + 1: anos(nA) = f
+        f = Dir$()
+    Loop
+    For i = 1 To nA
+        f = Dir$(pastaRaiz & anos(i) & "\" & anos(i) & ".*", vbDirectory)
+        Do While f <> ""
+            If f Like "####.##" And nM < 1000 Then nM = nM + 1: meses(nM) = f
+            f = Dir$()
+        Loop
+    Next i
+    ' ordena decrescente e devolve o primeiro cuja pasta existe
+    For i = 1 To nM - 1
+        For j = i + 1 To nM
+            If meses(j) > meses(i) Then t = meses(i): meses(i) = meses(j): meses(j) = t
+        Next j
+    Next i
+    guardaMes = mMes
+    For i = 1 To nM
+        mMes = meses(i)
+        pasta = TrocarMarcadores(modelo)
+        If Dir$(pasta, vbDirectory) <> "" Then MesMaisRecente = meses(i): Exit For
+    Next i
+    mMes = guardaMes
+End Function
+
+' aceita caminho com * (ex.: C:\BC\CD ITAJAÍ 1 *.xlsx): usa o arquivo mais recente que combinar
+Private Function ResolverArquivo(caminho As String) As String
+    Dim pasta As String, f As String, melhor As String, dtMelhor As Date
+    If InStr(caminho, "*") = 0 Then ResolverArquivo = caminho: Exit Function
+    pasta = Left$(caminho, InStrRev(caminho, "\"))
+    f = Dir$(caminho)
+    Do While f <> ""
+        If Left$(f, 2) <> "~$" And InStr(UCase$(f), "_ATUALIZADO_") = 0 And InStr(UCase$(f), "_BACKUP_") = 0 Then
+            If melhor = "" Or FileDateTime(pasta & f) > dtMelhor Then melhor = pasta & f: dtMelhor = FileDateTime(pasta & f)
+        End If
+        f = Dir$()
+    Loop
+    ResolverArquivo = melhor
+End Function
+
+Private Function ArquivoAberto(caminho As String) As Workbook
+    Dim wb As Workbook
+    For Each wb In Application.Workbooks
+        If LCase$(wb.Name) = LCase$(Mid$(caminho, InStrRev(caminho, "\") + 1)) Then
+            Set ArquivoAberto = wb
+            Exit Function
+        End If
+    Next wb
+End Function
+
+Private Function CriarPasta(ByVal p As String) As Boolean
+    Dim partes() As String, i As Long, atual As String, ini As Long
+    On Error Resume Next
+    If Right$(p, 1) = "\" Then p = Left$(p, Len(p) - 1)
+    If Dir$(p, vbDirectory) <> "" Then CriarPasta = True: Exit Function
+    partes = Split(p, "\")
+    If Left$(p, 2) = "\\" Then
+        atual = "\\" & partes(2) & "\" & partes(3): ini = 4
+    Else
+        atual = partes(0): ini = 1
+    End If
+    For i = ini To UBound(partes)
+        atual = atual & "\" & partes(i)
+        If Dir$(atual, vbDirectory) = "" Then MkDir atual
+    Next i
+    CriarPasta = (Dir$(p, vbDirectory) <> "")
+End Function
+
+Private Function SemExtensao(nome As String) As String
+    If InStrRev(nome, ".") > 0 Then SemExtensao = Left$(nome, InStrRev(nome, ".") - 1) Else SemExtensao = nome
+End Function
+
+Private Function Extensao(nome As String) As String
+    If InStrRev(nome, ".") > 0 Then Extensao = Mid$(nome, InStrRev(nome, ".")) Else Extensao = ""
+End Function

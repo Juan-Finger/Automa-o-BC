@@ -1,0 +1,12 @@
+// ROL – carregar em Tabela, numa aba nova chamada ROL (tabela ROL). Precisa da linha 3* / ROL na aba CONTAS.
+let
+    Colunas = {"Documento", "Competência", "Data de entrada", "Natureza", "Gerador", "Valor", "Unidade",
+               "Código Conta", "Conta", "Código Centro de custo", "Centro de custo", "Projeto", "Histórico",
+               "Estrutura da conta gerencial", "Nome da conta gerencial"},
+    Plano = Table.SelectRows(Plano_Docs, each [Situação] = "OK" and [Destino] = "ROL"),
+    Ajustes = Table.SelectRows(Ajustes_Manuais, each [Destino] = "ROL"),
+    Junto = Table.Combine({Plano, Ajustes}),
+    Ordem = Table.SelectColumns(Junto, {"Unidade BC"} & Colunas & {"Arquivo"}, MissingField.UseNull),
+    Classif = Table.Sort(Ordem, {{"Unidade BC", Order.Ascending}, {"Competência", Order.Ascending}, {"Documento", Order.Ascending}})
+in
+    Classif

@@ -1,0 +1,12 @@
+// Ajustes_Manuais – lançamentos que não vêm das exportações (ex.: estorno de provisão).
+// Lê a tabela T_AJUSTES da aba AJUSTES. Carregar como: Somente Conexão.
+let
+    T = Excel.CurrentWorkbook(){[Name = "T_AJUSTES"]}[Content],
+    Validos = Table.SelectRows(T, each [Unidade BC] <> null and [Valor] <> null and [Destino] <> null),
+    Tipos = Table.TransformColumnTypes(Validos, {
+        {"Competência", type date}, {"Data de entrada", type date}, {"Valor", type number},
+        {"Código Conta", type text}, {"Unidade BC", type text}, {"Destino", type text}}),
+    Marca = Table.AddColumn(Tipos, "Arquivo", each "AJUSTE MANUAL", type text),
+    Sit = Table.AddColumn(Marca, "Situação", each "OK", type text)
+in
+    Sit

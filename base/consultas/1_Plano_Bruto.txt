@@ -1,0 +1,60 @@
+// Plano_Bruto – lê os .csv da pasta das exportações cujo nome começa com o prefixo (vazio = todos), limpa e tipa.
+// A conta de cada linha vem do conteúdo, não do nome do arquivo.
+// Carregar como: Somente Conexão.
+let
+    // parâmetros pelo nome (aba PARAMETROS). Caminho relativo = relativo à pasta da Base,
+    // que a macro grava em "Pasta da Base (automático)" (AtualizarBase ou AtualizarBCs).
+    Param = Excel.CurrentWorkbook(){[Name = "T_PARAM"]}[Content],
+    Valor = (nome as text) =>
+        let r = Table.SelectRows(Param, each Text.Lower(Text.Trim(Text.From([#"Parâmetro"]))) = Text.Lower(nome))
+        in if Table.IsEmpty(r) or r{0}[Valor] = null then "" else Text.Trim(Text.From(r{0}[Valor])),
+    PastaCfg = Valor("Pasta das exportações"),
+    PastaBase = Valor("Pasta da Base (automático)"),
+    Absoluta = Text.Middle(PastaCfg, 1, 1) = ":" or Text.StartsWith(PastaCfg, "\\"),
+    Relativa = if Text.StartsWith(PastaCfg, ".\") then Text.Middle(PastaCfg, 2) else PastaCfg,
+    Pasta = if Absoluta then PastaCfg
+            else if PastaBase = "" then error Error.Record("Pasta da Base vazia",
+                "Rode a macro AtualizarBase (Alt+F8) uma vez: ela preenche a Pasta da Base na aba PARAMETROS.")
+            else PastaBase & "\" & Relativa,
+    Prefixo = Text.Lower(Valor("Prefixo dos arquivos")),
+    PastaBarra = if Text.EndsWith(Pasta, "\") then Pasta else Pasta & "\",
+    Arquivos = Folder.Files(PastaBarra),
+    SoCsv = Table.SelectRows(Arquivos, each Text.Lower([Extension]) = ".csv"
+        and Text.Lower([Folder Path]) = Text.Lower(PastaBarra)
+        and not Text.StartsWith([Name], "~")
+        and Text.StartsWith(Text.Lower([Name]), Prefixo)),
+    Colunas = {"Documento", "Competência", "Data de entrada", "Natureza", "Gerador", "Valor", "Unidade",
+               "Código Conta", "Conta", "Código Centro de custo", "Centro de custo", "Projeto", "Histórico",
+               "Estrutura da conta gerencial", "Nome da conta gerencial"},
+    LerArquivo = (conteudo as binary) as table =>
+        let
+            Csv = Csv.Document(conteudo, [Delimiter = ";", Encoding = 1252, QuoteStyle = QuoteStyle.Csv]),
+            Cab = Table.PromoteHeaders(Csv, [PromoteAllScalars = true]),
+            // a exportação de Combustível traz colunas "de origem" a mais: lemos a conta de origem
+            SoColunas = Table.SelectColumns(Cab, Colunas & {"Código Conta de origem"}, MissingField.UseNull),
+            ComLinha = Table.AddIndexColumn(SoColunas, "Linha no arquivo", 1, 1, Int64.Type)
+        in
+            ComLinha,
+    ComDados = Table.AddColumn(SoCsv, "Dados", each LerArquivo([Content])),
+    Expandido = Table.ExpandTableColumn(Table.SelectColumns(ComDados, {"Name", "Date modified", "Dados"}), "Dados", Colunas & {"Código Conta de origem", "Linha no arquivo"}),
+    Renomeado = Table.RenameColumns(Expandido, {{"Name", "Arquivo"}, {"Date modified", "Data do arquivo"}}),
+    // o Plano grava códigos como ="42101201": tira o =" do começo e o " do fim
+    TiraIgual = Table.TransformColumns(Renomeado, List.Transform(Colunas & {"Código Conta de origem"}, (c) =>
+        {c, each if _ is text then
+                    (if Text.StartsWith(_, "=""") and Text.EndsWith(_, """") then Text.Middle(_, 2, Text.Length(_) - 3) else Text.Trim(_))
+                 else _})),
+    Meses = [Jan = 1, Fev = 2, Mar = 3, Abr = 4, Mai = 5, Jun = 6, Jul = 7, Ago = 8, Set = 9, Out = 10, Nov = 11, Dez = 12],
+    Tipos = Table.TransformColumns(TiraIgual, {
+        {"Valor", each Number.FromText(_, "pt-BR"), type number},
+        {"Competência", each #date(Number.FromText(Text.End(_, 4)), Record.Field(Meses, Text.Start(_, 3)), 1), type date},
+        {"Data de entrada", each Date.FromText(_, "pt-BR"), type date}}),
+    TiposTexto = Table.TransformColumnTypes(Tipos, List.Transform(List.RemoveItems(Colunas, {"Valor", "Competência", "Data de entrada"}), each {_, type text})),
+    // linhas de rateio do Combustível vêm sem Código Conta: usa a conta de origem (4.1.1.02.1.11 -> 41102111)
+    ContaFinal = Table.ReplaceValue(TiposTexto, each [Código Conta],
+        each if [Código Conta] = null or [Código Conta] = "" then
+                (if [Código Conta de origem] = null then null else Text.Remove([Código Conta de origem], {"."}))
+             else [Código Conta],
+        Replacer.ReplaceValue, {"Código Conta"}),
+    SemOrigem = Table.RemoveColumns(ContaFinal, {"Código Conta de origem"})
+in
+    SemOrigem

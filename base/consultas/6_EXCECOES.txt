@@ -1,0 +1,7 @@
+// EXCECOES – linhas que NÃO foram para OUTRAS_RECEITAS nem C_DIRETOS. Carregar em Tabela.
+// Deve ficar vazia. Se aparecer algo: cadastre a unidade na DE-PARA ou decida o destino da conta.
+let
+    Fora = Table.SelectRows(Plano_Docs, each [Situação] <> "OK"),
+    Ordem = Table.SelectColumns(Fora, {"Situação", "Arquivo", "Unidade", "Código Conta", "Conta", "Competência", "Documento", "Gerador", "Valor", "Histórico"})
+in
+    Ordem

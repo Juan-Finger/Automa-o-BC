@@ -1,0 +1,35 @@
+// Plano_Docs (v2: aceita faixa de contas 3* na aba CONTAS) – para cada conta usa só o arquivo MAIS NOVO da pasta (arquivo antigo ou repetido é ignorado),
+// tira linhas repetidas e põe Unidade BC e Destino.
+// Carregar como: Somente Conexão.
+let
+    Colunas = {"Documento", "Competência", "Data de entrada", "Natureza", "Gerador", "Valor", "Unidade",
+               "Código Conta", "Conta", "Código Centro de custo", "Centro de custo", "Projeto", "Histórico",
+               "Estrutura da conta gerencial", "Nome da conta gerencial"},
+    MaisNovo = Table.Group(Plano_Bruto, {"Código Conta"}, {{"Arquivo usado", each
+        let m = List.Max([Data do arquivo]) in List.Max(Table.SelectRows(_, (r) => r[Data do arquivo] = m)[Arquivo]), type text}}),
+    ComMaisNovo = Table.NestedJoin(Plano_Bruto, {"Código Conta"}, MaisNovo, {"Código Conta"}, "N", JoinKind.LeftOuter),
+    Expande = Table.ExpandTableColumn(ComMaisNovo, "N", {"Arquivo usado"}),
+    SoMaisNovo = Table.SelectRows(Expande, each [Arquivo] = [Arquivo usado]),
+    SemRepetidos = Table.Distinct(Table.RemoveColumns(SoMaisNovo, {"Arquivo usado"}), Colunas & {"Linha no arquivo"}),
+    DePara = Table.TransformColumnTypes(Excel.CurrentWorkbook(){[Name = "T_UNID"]}[Content],
+        {{"Unidade no Plano", type text}, {"Unidade BC", type text}}),
+    ComUnidade = Table.NestedJoin(SemRepetidos, {"Unidade"}, DePara, {"Unidade no Plano"}, "U", JoinKind.LeftOuter),
+    UnidadeBC = Table.ExpandTableColumn(ComUnidade, "U", {"Unidade BC"}),
+    Contas = Table.TransformColumnTypes(Excel.CurrentWorkbook(){[Name = "T_CONTAS"]}[Content],
+        {{"Código Conta", type text}, {"Destino", type text}}),
+    // conta exata (41102106) ou faixa terminada em * (3* = todas as contas que começam com 3, usada na ROL)
+    Exatas = Table.SelectRows(Contas, each not Text.EndsWith([Código Conta], "*")),
+    Faixas = List.Buffer(Table.ToRecords(Table.SelectRows(Contas, each Text.EndsWith([Código Conta], "*")))),
+    ComConta = Table.NestedJoin(UnidadeBC, {"Código Conta"}, Exatas, {"Código Conta"}, "C", JoinKind.LeftOuter),
+    DestinoExato = Table.ExpandTableColumn(ComConta, "C", {"Destino"}),
+    Destino = Table.ReplaceValue(DestinoExato, each [Destino],
+        each if [Destino] <> null or [Código Conta] = null then [Destino]
+             else List.First(List.Transform(List.Select(Faixas, (f) =>
+                      Text.StartsWith([Código Conta], Text.TrimEnd(f[Código Conta], "*"))), (f) => f[Destino]), null),
+        Replacer.ReplaceValue, {"Destino"}),
+    Situacao = Table.AddColumn(Destino, "Situação", each
+        if [Unidade BC] = null then "UNIDADE SEM DE-PARA (cadastre na aba DE-PARA)"
+        else if [Destino] = null then "CONTA FORA DA LISTA"
+        else "OK", type text)
+in
+    Situacao
