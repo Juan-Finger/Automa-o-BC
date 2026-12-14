@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v1
+' Atualizar BCs - v8 (desempenho: links abertos uma vez, cálculo só do BC, tempos no LOG)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -32,13 +32,15 @@ Private mPastaBCs As String, mMes As String, mMesAuto As Boolean, mPastaBase As 
 Private mLimComp As Long              ' 1º dia do mês seguinte ao do BC (0 = sem limite)
 Private mIniComp As Long              ' 1º dia do 1º mês que pode ser alterado (0 = sem limite)
 Private mIniTxt As String             ' o mesmo em AAAA.MM, para mensagens
+Private mFontes As Collection         ' links externos abertos (ficam abertos até o fim da rodada)
+Private mTempoBase As String          ' tempo de cada consulta da Base
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
     Dim contasOR As String, contasCD As String, contasROL As String
     Dim i As Long, nSel As Long, unidade As String, caminho As String, status As String
     Dim cU As Long, cArq As Long, cAtu As Long, cStatus As Long, cData As Long
-    Dim calcAnt As XlCalculation
+    Dim calcAnt As XlCalculation, calcSalvarAnt As Boolean, t0 As Single
 
     mNomes = Split("|" & COLS_PLANO, "|")
     mAgora = Now
@@ -90,6 +92,8 @@ Public Sub AtualizarBCs()
               "Antes, este arquivo vai fazer Atualizar Tudo (leva alguns segundos).", vbOKCancel + vbQuestion, "Atualizar BCs") <> vbOK Then Exit Sub
 
     ' 1) atualiza as consultas deste arquivo
+    PublicarMeses
+    t0 = Timer
     If Not AtualizarConsultas() Then Exit Sub
     If ContarLinhas("EXCECOES") > 0 Then
         If MsgBox("A aba EXCECOES tem " & ContarLinhas("EXCECOES") & " linha(s) (unidade sem de-para ou conta fora da lista)." & vbLf & _
@@ -103,7 +107,13 @@ Public Sub AtualizarBCs()
     contasROL = ContasDoDestino("ROL")
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
+    AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo das consultas (s): " & mTempoBase
+    Set mFontes = New Collection
     calcAnt = Application.Calculation
+    calcSalvarAnt = Application.CalculateBeforeSave
+    ' manual a rodada inteira: voltar para automático a cada BC recalculava também os links abertos
+    Application.Calculation = xlCalculationManual
+    Application.CalculateBeforeSave = False
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     Application.DisplayAlerts = False
@@ -122,6 +132,8 @@ Public Sub AtualizarBCs()
 
 Limpeza:
     On Error Resume Next
+    FecharFontes mFontes
+    Application.CalculateBeforeSave = calcSalvarAnt
     Application.Calculation = calcAnt
     Application.ScreenUpdating = True
     Application.EnableEvents = True
@@ -130,7 +142,7 @@ Limpeza:
     GravarLog
     On Error GoTo 0
     ThisWorkbook.Worksheets("BCS").Activate
-    MsgBox "Pronto. Veja a coluna Status na aba BCS e o detalhe por conta e mês na aba LOG_BC." & vbLf & _
+    MsgBox "Pronto em " & Format$((Timer - t0) / 60, "0.0") & " min. Veja a coluna Status na aba BCS e o detalhe por conta e mês na aba LOG_BC." & vbLf & _
            IIf(mModo = "CÓPIA", "Os arquivos atualizados estão em: " & mPastaSaida, "Backups em: " & mPastaSaida), vbInformation, "Atualizar BCs"
     Exit Sub
 Falhou:
@@ -142,9 +154,13 @@ End Sub
 ' Só atualiza as consultas deste arquivo (sem mexer nos BCs).
 Public Sub AtualizarBase()
     If Not PrepararPastaBase() Then Exit Sub
+    ResolverPastaBCs
+    DefinirLimiteComp
+    PublicarMeses
     If Not AtualizarConsultas() Then Application.StatusBar = False: Exit Sub
     Application.StatusBar = False
     MsgBox "Base atualizada." & vbLf & "Pasta deste arquivo: " & mPastaBase & vbLf & _
+           "Mês do BC: " & mMes & vbLf & "Tempo por consulta (s): " & mTempoBase & vbLf & _
            "Exportações lidas de: " & Absoluto(ParamValor("Pasta das exportações")), vbInformation, "Atualizar Base"
 End Sub
 
@@ -156,6 +172,7 @@ Private Function AtualizarConsultas() As Boolean
     autoAnt = ThisWorkbook.AutoSaveOn: temAuto = (Err.Number = 0): Err.Clear
     If temAuto And autoAnt Then ThisWorkbook.AutoSaveOn = False
     On Error GoTo 0
+    mTempoBase = ""
     n = ThisWorkbook.Connections.Count
     For Each cn In ThisWorkbook.Connections
         i = i + 1
@@ -170,6 +187,7 @@ Private Function AtualizarConsultas() As Boolean
                 If TemPlanilha(cn) Then cn.Refresh
                 On Error GoTo 0
                 Debug.Print cn.Name, Format$(Timer - t0, "0.0") & " s"
+                mTempoBase = mTempoBase & IIf(mTempoBase = "", "", " | ") & cn.Name & " " & Format$(Timer - t0, "0")
             End If
         End If
     Next cn
@@ -212,9 +230,10 @@ End Function
 Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As ListObject, loCD As ListObject, loROL As ListObject, _
                                contasOR As String, contasCD As String, contasROL As String) As String
     Dim wb As Workbook, resumo As String, ok1 As Boolean, ok2 As Boolean, ok3 As Boolean, nomeArq As String, destino As String
-    Dim ws As Worksheet, pt As PivotTable, nPivErro As Long, msgErro As String
+    Dim nPivErro As Long, msgErro As String
     Dim wbAberto As Workbook, usarAberto As Boolean
-    Dim fontes As New Collection, falhaFontes As String, errAntes As Collection, errDepois As Collection, avisoErros As String
+    Dim falhaFontes As String, errAntes As Collection, errDepois As Collection, avisoErros As String
+    Dim pc As PivotCache, t As Single, tempos As String
 
     If caminho = "" Or Dir$(caminho) = "" Then
         AtualizarUmBC = "ARQUIVO NÃO ENCONTRADO: confira o caminho na coluna Arquivo do BC"
@@ -237,7 +256,9 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     On Error GoTo Erro
     ' cálculo manual ANTES de abrir: o Excel não recalcula o BC com os links externos fechados
     Application.Calculation = xlCalculationManual
+    If mFontes Is Nothing Then Set mFontes = New Collection
     DefinirLimiteComp
+    t = Timer
     If mModo = "CÓPIA" Then
         ' trabalha direto na cópia: o BC original nunca é aberto para edição
         destino = mPastaSaida & SemExtensao(nomeArq) & "_ATUALIZADO_" & mCarimbo & Extensao(nomeArq)
@@ -254,11 +275,14 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
         wbAberto.SaveCopyAs mPastaSaida & SemExtensao(nomeArq) & "_BACKUP_" & mCarimbo & Extensao(nomeArq)
         Set wb = wbAberto: usarAberto = True
     End If
+    Marcar tempos, "copiar e abrir", t
     Set errAntes = ContarErros(wb)
 
     ' abre (só leitura) os arquivos ligados ao BC (A01_..._DRE_REAL, BASE NOMES...):
-    ' SOMASES em arquivo fechado vira #VALOR! e isso se espalha pela Principal e pela DRE
-    falhaFontes = AbrirFontes(wb, fontes)
+    ' SOMASES em arquivo fechado vira #VALOR! e isso se espalha pela Principal e pela DRE.
+    ' Ficam abertos até o fim da rodada (o próximo BC costuma usar os mesmos).
+    falhaFontes = AbrirFontes(wb, mFontes)
+    Marcar tempos, "links", t
 
     ok1 = ProcessarTabela(wb, "T_OutrasReceitas", "OUTRAS RECEITAS", loOR, unidade, contasOR, resumo)
     ok2 = ProcessarTabela(wb, "C_Diretos", "C_DIRETOS", loCD, unidade, contasCD, resumo)
@@ -268,15 +292,22 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
         ok3 = ProcessarTabela(wb, "T_ROL|_RAZAO|_ROL", "ROL", loROL, unidade, contasROL, resumo)
     End If
 
-    For Each ws In wb.Worksheets
-        For Each pt In ws.PivotTables
-            On Error Resume Next
-            pt.PivotCache.Refresh
-            If Err.Number <> 0 Then nPivErro = nPivErro + 1: Err.Clear
-            On Error GoTo Erro
-        Next pt
-    Next ws
-    Application.CalculateFull
+    Marcar tempos, "tabelas", t
+
+    ' recalcula SÓ o BC (marca as células como pendentes); antes era CalculateFull,
+    ' que recalculava também os links abertos e a própria Base
+    RecalcularBC wb
+    Marcar tempos, "cálculo", t
+    ' cada cache de dinâmica uma vez (várias dinâmicas podem dividir o mesmo cache),
+    ' depois do cálculo para as dinâmicas lerem os valores já recalculados
+    For Each pc In wb.PivotCaches
+        On Error Resume Next
+        pc.Refresh
+        If Err.Number <> 0 Then nPivErro = nPivErro + 1: Err.Clear
+        On Error GoTo Erro
+    Next pc
+    Application.Calculate                    ' fórmulas que leem as dinâmicas
+    Marcar tempos, "dinâmicas", t
     Set errDepois = ContarErros(wb)
     avisoErros = CompararErros(errAntes, errDepois)
 
@@ -286,8 +317,8 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
         wb.Close SaveChanges:=True
     End If
     Set wb = Nothing
-    FecharFontes fontes
-    Application.Calculation = xlCalculationAutomatic
+    Marcar tempos, "salvar", t
+    AddLog unidade, "", "", Empty, 0, 0, 0, 0, "Tempo (s): " & tempos
 
     If nPivErro > 0 Then resumo = resumo & " | " & nPivErro & " tabela(s) dinâmica(s) não atualizaram"
     If falhaFontes <> "" Then
@@ -308,8 +339,6 @@ Fechar:
     On Error Resume Next
     If Not wb Is Nothing And Not usarAberto Then wb.Close SaveChanges:=False
     If mModo = "CÓPIA" And destino <> "" Then Kill destino   ' cópia incompleta não fica na pasta
-    FecharFontes fontes
-    Application.Calculation = xlCalculationAutomatic
     If usarAberto Then
         AtualizarUmBC = "ERRO: " & msgErro & " (o BC aberto pode ter ficado pela metade: feche SEM salvar; o backup está na pasta de saída)"
     Else
@@ -559,10 +588,27 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     If tinhaTotais Then lo.ShowTotals = False
     If LimparFiltros(ws) Then resumo = resumo & rotulo & ": filtros da aba foram limpos. "
 
-    ' 1) apaga de baixo para cima
-    For i = oldN To 1 Step -1
-        If apagar(i) Then lo.ListRows(i).Delete
-    Next i
+    ' 1) apaga de baixo para cima, em blocos de linhas seguidas (uma exclusão por bloco)
+    i = oldN
+    Do While i >= 1
+        If apagar(i) Then
+            j = i
+            Do While j > 1
+                If Not apagar(j - 1) Then Exit Do
+                j = j - 1
+            Loop
+            If i - j + 1 >= lo.ListRows.Count Then
+                For k = i To j Step -1
+                    lo.ListRows(k).Delete
+                Next k
+            Else
+                lo.DataBodyRange.Rows(j).Resize(i - j + 1).Delete xlShiftUp
+            End If
+            i = j - 1
+        Else
+            i = i - 1
+        End If
+    Loop
 
     ' 2) inclui no fim
     If nAdd > 0 Then
@@ -782,6 +828,23 @@ Private Function ContarErros(wb As Workbook) As Collection
     Next ws
     Set ContarErros = c
 End Function
+
+' marca as fórmulas do BC como pendentes e calcula: só o BC e o que depende dele
+Private Sub RecalcularBC(wb As Workbook)
+    Dim ws As Worksheet
+    On Error Resume Next
+    For Each ws In wb.Worksheets
+        ws.UsedRange.Dirty
+    Next ws
+    On Error GoTo 0
+    Application.Calculate
+End Sub
+
+' acrescenta "etapa X" (segundos) em tempos e reinicia o cronômetro
+Private Sub Marcar(ByRef tempos As String, etapa As String, ByRef t As Single)
+    tempos = tempos & IIf(tempos = "", "", " | ") & etapa & " " & Format$(Timer - t, "0")
+    t = Timer
+End Sub
 
 Private Function CompararErros(antes As Collection, depois As Collection) As String
     Dim it As Variant, s As String, a As Long, d As Long, ant As Variant
@@ -1059,6 +1122,18 @@ Private Sub DefinirParam(nome As String, valor As String)
             Exit Sub
         End If
     Next i
+    ' não existe: cria a linha no fim da tabela
+    With lo.ListRows.Add
+        .Range.Cells(1, cP).Value = nome
+        .Range.Cells(1, cV).NumberFormat = "@"
+        .Range.Cells(1, cV).Value = valor
+    End With
+End Sub
+
+' mês do BC e 1º mês liberado, para as consultas (PECLD lê só esses meses da pasta de rede)
+Private Sub PublicarMeses()
+    DefinirParam "Mês do BC (automático)", mMes
+    DefinirParam "Atualizar a partir de (automático)", mIniTxt
 End Sub
 
 ' caminho relativo (sem C:\ nem \\servidor) = relativo à pasta deste arquivo; aceita ..\

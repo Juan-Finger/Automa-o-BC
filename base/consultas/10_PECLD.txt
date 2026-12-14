@@ -1,0 +1,73 @@
+// PECLD (RASCUNHO v0, falta validar com um arquivo CPC48 de verdade)
+// Lê os relatórios CPC48 da pasta de rede, só dos meses que o BC pode mudar, e devolve as linhas por Unidade BC.
+//   Pasta:   <Pasta PECLD>\<AAAA>\<NN.Mês>\CPC48_<EMPRESA>_<ddmmaaaa>.xlsx
+//   Filtros: Empresa (do nome do arquivo) + Loc.negócios (tabela T_PECLD_UNID)
+//            + Exercício = ano do BC + mês da data da ÚLTIMA coluna = mês da pasta
+// Parâmetros (aba PARAMETROS):
+//   "Pasta PECLD" = I:\ADMINISTRATIVO\CONTROLADORIA\Interno\02 Contas a Receber\PCLD_BAIXA CREDITOS
+//   "Mês do BC (automático)" e "Atualizar a partir de (automático)": a macro preenche sozinha.
+// Tabela T_PECLD_UNID (aba DE-PARA): Unidade BC | Empresa | Loc.negócios   (ex.: CD ITAJAÍ 5 | 5101 | 0008)
+// Carregar como: Tabela (aba PECLD da Base).
+let
+    Param = Excel.CurrentWorkbook(){[Name = "T_PARAM"]}[Content],
+    Valor = (nome as text) =>
+        let r = Table.SelectRows(Param, each Text.Lower(Text.Trim(Text.From([#"Parâmetro"]))) = Text.Lower(nome))
+        in if Table.IsEmpty(r) or r{0}[Valor] = null then "" else Text.Trim(Text.From(r{0}[Valor])),
+    Raiz = Valor("Pasta PECLD"),
+    MesBC = Valor("Mês do BC (automático)"),                 // "2026.11"
+    MesIni = let v = Valor("Atualizar a partir de (automático)") in if v = "" then MesBC else v,
+    Ano = Text.Start(MesBC, 4),
+    NumMes = (t as text) => Number.From(Text.End(t, 2)),
+    // de-para unidade -> empresa + local de negócio (4 dígitos, com zeros à esquerda)
+    Pad4 = (x) => if x = null then null else Text.PadStart(Text.Trim(Text.From(x)), 4, "0"),
+    Unid = Table.TransformColumns(Excel.CurrentWorkbook(){[Name = "T_PECLD_UNID"]}[Content],
+        {{"Empresa", Pad4}, {"Loc.negócios", Pad4}, {"Unidade BC", each Text.Trim(Text.From(_))}}),
+    Empresas = List.Distinct(Unid[Empresa]),
+    // 1) só a pasta do ano e só os meses liberados (não abre os outros arquivos: é o que deixa rápido)
+    PastaAno = if Raiz = "" or MesBC = "" then error Error.Record("Parâmetro vazio",
+            "Preencha 'Pasta PECLD' na aba PARAMETROS e rode a macro AtualizarBase (ela preenche o mês do BC).")
+        else (if Text.EndsWith(Raiz, "\") then Raiz else Raiz & "\") & Ano & "\",
+    Arquivos = Folder.Files(PastaAno),
+    ComMes = Table.AddColumn(Arquivos, "MesPasta", each
+        let sub = Text.Split(Text.TrimEnd(Text.Replace([Folder Path], PastaAno, ""), "\"), "\"){0},
+            d = Text.Select(Text.Start(sub, 2), {"0".."9"})
+        in if Text.Length(d) = 2 then Number.From(d) else null, Int64.Type),
+    CPC = Table.SelectRows(ComMes, each [MesPasta] <> null
+        and [MesPasta] >= NumMes(MesIni) and [MesPasta] <= NumMes(MesBC)
+        and Text.StartsWith(Text.Upper([Name]), "CPC48_")
+        and Text.Lower([Extension]) = ".xlsx" and not Text.StartsWith([Name], "~")),
+    ComEmpresa = Table.AddColumn(CPC, "EmpresaArq", each Text.Split([Name], "_"){1}, type text),
+    SoEmpresas = Table.SelectRows(ComEmpresa, each List.Contains(Empresas, [EmpresaArq])),
+    // mais de uma versão no mesmo mês para a mesma empresa: fica a de data mais nova no nome (ddmmaaaa)
+    ComData = Table.AddColumn(SoEmpresas, "DataArq", each
+        let t = Text.BeforeDelimiter(Text.Split([Name], "_"){2}, ".")
+        in try #date(Number.From(Text.Range(t, 4, 4)), Number.From(Text.Range(t, 2, 2)), Number.From(Text.Start(t, 2)))
+           otherwise DateTime.Date([Date modified]), type date),
+    UmPorMes = Table.Group(ComData, {"MesPasta", "EmpresaArq"}, {{"Arq", each Table.First(Table.Sort(_, {{"DataArq", Order.Descending}, {"Date modified", Order.Descending}}))}}),
+    // 2) abre cada arquivo: 1ª aba, cabeçalho = 1ª linha que tem "Exercício"
+    Ler = (bin as binary) =>
+        let wb = Excel.Workbook(bin, null, true),
+            aba = Table.SelectRows(wb, each [Kind] = "Sheet"){0}[Data],
+            pos = List.PositionOf(Table.ToRows(Table.FirstN(aba, 20)), null,
+                    Occurrence.First, (row, _) => List.Contains(List.Transform(row, each Text.Trim(Text.From(_ ?? ""))), "Exercício")),
+            t = Table.PromoteHeaders(Table.Skip(aba, if pos < 0 then 0 else pos), [PromoteAllScalars = true]),
+            ultima = List.Last(Table.ColumnNames(t)),
+            comData = Table.AddColumn(t, "Data ref", each try Date.From(Record.Field(_, ultima)) otherwise null, type date)
+        in comData,
+    Lidos = Table.AddColumn(UmPorMes, "Dados", each Ler([Arq][Content])),
+    Expande = if Table.IsEmpty(Lidos) then error Error.Record("Nenhum arquivo CPC48",
+            "Não achei CPC48_<empresa>_*.xlsx nas pastas dos meses " & MesIni & " a " & MesBC & " em " & PastaAno)
+        else Table.ExpandTableColumn(Lidos, "Dados", List.Union(List.Transform(Lidos[Dados], Table.ColumnNames))),
+    // 3) filtros: Exercício do ano do BC + data da última coluna no mês da pasta
+    Tipado = Table.TransformColumns(Expande, {{"Loc.negócios", Pad4}, {"Exercício", each Text.Trim(Text.From(_ ?? ""))}}),
+    Filtro = Table.SelectRows(Tipado, each [Exercício] = Ano
+        and [Data ref] <> null and Date.Month([Data ref]) = [MesPasta] and Text.From(Date.Year([Data ref])) = Ano),
+    // 4) unidade do BC (empresa do arquivo + local de negócio)
+    ComUnid = Table.NestedJoin(Filtro, {"EmpresaArq", "Loc.negócios"}, Unid, {"Empresa", "Loc.negócios"}, "U", JoinKind.Inner),
+    UnidBC = Table.ExpandTableColumn(ComUnid, "U", {"Unidade BC"}),
+    Periodo = Table.AddColumn(UnidBC, ".Período", each #date(Number.From(Ano), [MesPasta], 1), type date),
+    // .Movimento: A CONFIRMAR (hipótese: arquivo do mês = Provisão; o Estorno é a Provisão do mês anterior invertida)
+    Movimento = Table.AddColumn(Periodo, ".Movimento", each "Provisão", type text),
+    Final = Table.RemoveColumns(Movimento, {"Arq", "MesPasta", "Data ref"})
+in
+    Final
