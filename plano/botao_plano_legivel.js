@@ -1,4 +1,4 @@
-// Botão "Baixar Plano BC" v3.3 (+ ROL: linha Receita Líquida, C=343; painel de andamento; espera o Plano trocar a consulta e tenta até 4 vezes) – IDs fixos + grava os arquivos numa PASTA escolhida por você.
+// Botão "Baixar Plano BC" v3.4 (pasta guardada que sumiu/mudou: pede a pasta de novo; + ROL: linha Receita Líquida, C=343; painel de andamento; espera o Plano trocar a consulta e tenta até 4 vezes) – IDs fixos + grava os arquivos numa PASTA escolhida por você.
 // 1º uso: o Chrome pede para escolher a pasta e permitir edição. Depois ele lembra (a pasta fica guardada neste navegador).
 // Trocar a pasta: no console do Plano rode  indexedDB.deleteDatabase('bcPlanoBC')  e clique no botão de novo.
 // Sem pasta (cancelou ou navegador sem suporte): salva na Downloads, como antes.
@@ -20,8 +20,11 @@ const obterPasta = async () => {
   if (!window.showDirectoryPicker) return null;
   let h = await idb('readonly', s => s.get('pasta'));
   if (h) {
-    if (await h.queryPermission({ mode: 'readwrite' }) === 'granted') return h;
-    if (await h.requestPermission({ mode: 'readwrite' }) === 'granted') return h;
+    let ok = await h.queryPermission({ mode: 'readwrite' }) === 'granted' ||
+             await h.requestPermission({ mode: 'readwrite' }) === 'granted';
+    // a pasta guardada ainda existe? (foi movida, renomeada ou apagada -> NotFoundError: escolhe de novo)
+    if (ok) { try { await h.keys().next(); return h; } catch (e) { ok = false; } }
+    await idb('readwrite', s => s.delete('pasta'));
   }
   h = await showDirectoryPicker({ id: 'planoBC', mode: 'readwrite' });
   await idb('readwrite', s => s.put(h, 'pasta'));
@@ -29,8 +32,18 @@ const obterPasta = async () => {
 };
 const salvar = async (pasta, nome, buf) => {
   if (pasta) {
-    const fh = await pasta.getFileHandle(nome, { create: true });
-    const w = await fh.createWritable(); await w.write(buf); await w.close(); return;
+    const grava = async () => {
+      const fh = await pasta.getFileHandle(nome, { create: true });
+      const w = await fh.createWritable(); await w.write(buf); await w.close();
+    };
+    try { await grava(); }
+    catch (e) {
+      // arquivo antigo preso (OneDrive/aberto): apaga e grava de novo uma vez
+      if (e.name !== 'NotFoundError' && e.name !== 'InvalidStateError') throw e;
+      try { await pasta.removeEntry(nome); } catch (e2) {}
+      await grava();
+    }
+    return;
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([buf], { type: 'text/csv' }));
@@ -85,7 +98,14 @@ const principal = async (pasta) => {
       continue;
     }
     try { await salvar(pasta, 'plano_' + conta + '.csv', buf); }
-    catch (e) { log.push(conta + ': baixou mas NÃO consegui gravar na pasta (' + e.name + '). O arquivo está aberto no Excel?'); continue; }
+    catch (e) {
+      if (e.name === 'NotFoundError') {
+        await idb('readwrite', s => s.delete('pasta')).catch(() => {});
+        log.push(conta + ': ERRO, a pasta escolhida não existe mais (foi movida ou renomeada). Clique no botão de novo e escolha a pasta Plano_Exportacoes.');
+        break;
+      }
+      log.push(conta + ': baixou mas NÃO consegui gravar na pasta (' + e.name + '). O arquivo está aberto no Excel?'); continue;
+    }
     log.push(conta + ' ' + nome + ': OK (' + Math.round(buf.byteLength / 1024) + ' KB)');
     await new Promise(s => setTimeout(s, pasta ? 500 : 1500));
   }

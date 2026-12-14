@@ -22,7 +22,7 @@ botão "Baixar Plano BC" → pasta Plano_Exportacoes → Power Query → macro A
 
 | Pasta | O quê |
 |---|---|
-| `plano/botao_plano_legivel.js` | Código do botão (bookmarklet) v3.3: IDs fixos das contas, espera e até 4 tentativas por conta (o Plano demora a trocar a consulta da sessão), confere a conta dentro do CSV, painel de andamento, grava numa pasta (File System Access API). |
+| `plano/botao_plano_legivel.js` | Código do botão (bookmarklet) v3.4: IDs fixos das contas, espera e até 4 tentativas por conta (o Plano demora a trocar a consulta da sessão), confere a conta dentro do CSV, painel de andamento, grava numa pasta (File System Access API). |
 | `plano/diagnostico_console.js` | Diagnóstico para colar no console do Plano: consulta + exporta cada ID e mostra a conta que veio. |
 | `ferramentas/gerar_favorito.py` | Gera o favorito a partir do `.js`, colocando o **seu** link de exportação. |
 | `base/consultas/*.txt` | Consultas do Power Query da Base (1 a 9). |
