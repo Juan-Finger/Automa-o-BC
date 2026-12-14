@@ -56,7 +56,7 @@ Parâmetros (aba PARAMETROS):
 | Prefixo dos arquivos | `plano_` |
 | Pasta dos BCs | `{AAAA}\{AAAA.MM}\CD` (`{AAAA}`, `{AAAA.MM}`, `{AAMM}`) |
 | Mês dos BCs (AAAA.MM) | vazio = pasta de mês mais recente |
-| Atualizar a partir de (AAAA.MM) | vazio = só o mês do BC (meses anteriores não são alterados; diferenças viram AVISO no LOG) |
+| Atualizar a partir de (AAAA.MM) | vazio = só o mês do BC (meses anteriores que o BC já tem não são alterados; os que faltam são preenchidos) |
 | Modo de gravação | `CÓPIA` (padrão) ou `ORIGINAL` (com backup) |
 | Pasta de saída (cópias e backups) | `_BCs_atualizados\{AAAA.MM}` |
 | Pasta da Base (automático) | preenchida pela macro |
@@ -65,7 +65,12 @@ Parâmetros (aba PARAMETROS):
 
 Para cada BC marcado (`Atualizar = SIM`) e cada tabela (OUTRAS RECEITAS `T_OutrasReceitas`, C_DIRETOS `C_Diretos`, ROL `T_ROL`/`_RAZAO`/`_ROL`):
 
-1. Só mudam as competências **de "Atualizar a partir de" até o mês do BC** (padrão: só o mês do BC; pasta `2026.10` → só out/2026). Meses fechados ficam como estão; se o total deles diferir do Plano, o LOG registra um AVISO.
+1. Competências:
+   - **mês do BC** (e, se informado, de "Atualizar a partir de" em diante): concilia;
+   - **meses anteriores que o BC já tem**: não mexe; se o total diferir do Plano, AVISO no LOG;
+   - **meses anteriores que faltam no BC** (conta sem nenhuma linha naquele mês): preenche;
+   - depois do mês do BC: fica de fora.
+   Conta que **nunca apareceu** naquela aba do BC (ex.: combustível onde não é custo direto) é ignorada e listada no LOG (não vale para a ROL).
 2. **Total do mês primeiro:** se o total da conta no mês já bate com o Plano (±0,05), o mês fica exatamente como está no BC (o BC costuma juntar documentos por cliente / ratear).
 3. Meses que não batem, por documento (Documento + Conta + Competência):
    - igual → mantém as linhas do BC;

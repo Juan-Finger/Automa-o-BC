@@ -343,6 +343,8 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     Dim curN As Long, falta As Long, saida() As Variant, v As Variant, tinhaTotais As Boolean, obs As String
     Dim nFora As Long, valFora As Double, cls As Long
     Dim fechBC As New Collection, fechPl As New Collection, chFech As New Collection, nFechDif As Long
+    Dim clsS() As Long, usadas As New Collection, mesesBC As New Collection, nunca As New Collection, chNunca As New Collection
+    Dim nCand As Long, nMesFalt As Long, mesFalt As New Collection, ch As Variant
     Dim totPl As New Collection, chavesPl As New Collection, mk As String, somaO As Double, somaN As Double, a As Variant, nMesIg As Long
 
     Set lo = AcharTabela(wb, nomeTab)
@@ -352,18 +354,16 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     For k = 1 To 15: sIdx(k) = IdxCol(src, mNomes(k)): Next k
     If Not src.DataBodyRange Is Nothing Then vS = src.DataBodyRange.Value
     If Not IsEmpty(vS) Then
-        ReDim idxS(1 To UBound(vS, 1))
+        ReDim idxS(1 To UBound(vS, 1)): ReDim clsS(1 To UBound(vS, 1))
         For i = 1 To UBound(vS, 1)
             If UCase$(Trim$(Txt(vS(i, sU)))) = UCase$(unidade) Then
                 If ContaNaLista(ContaDaLinha(vS, i, sIdx), contas) Then
                     cls = ClasseComp(vS(i, sIdx(P_COMP)))
-                    If cls = 0 Then
-                        nS = nS + 1: idxS(nS) = i
-                    ElseIf cls = 1 Then
+                    If cls = 1 Then
                         nFora = nFora + 1: valFora = valFora + NumOuZero(vS(i, sIdx(P_VALOR)))
                     Else
-                        ' mês fechado: não entra, só serve para avisar se o Plano mudou
-                        Somar fechPl, chFech, ContaDaLinha(vS, i, sIdx) & "|" & ChaveComp(vS(i, sIdx(P_COMP))), NumOuZero(vS(i, sIdx(P_VALOR)))
+                        ' candidata: o filtro (conta nunca usada / mês fechado) é feito depois de ler o BC
+                        nS = nS + 1: idxS(nS) = i: clsS(nS) = cls
                     End If
                 End If
             End If
@@ -425,6 +425,34 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
             ehFormula(j) = (nForm > 0 And nForm >= nConst)
         End If
     Next j
+
+    ' o que o BC já tem: contas usadas nesta aba (qualquer mês) e meses de cada conta
+    For i = 1 To oldN
+        If Not LinhaVazia(vOld, i, tIdx) Then
+            conta = ContaDaLinha(vOld, i, tIdx)
+            If ContaNaLista(conta, contas) Then
+                GuardarSeNovo usadas, conta, True
+                GuardarSeNovo mesesBC, conta & "|" & ChaveComp(vOld(i, tIdx(P_COMP))), True
+            End If
+        End If
+    Next i
+    ' filtra as linhas do Plano:
+    '  - conta que nunca apareceu nesta aba do BC: ignora (ex.: combustível onde não é custo direto; não vale para a ROL)
+    '  - mês fechado que o BC JÁ TEM: não mexe (só aviso no LOG)
+    '  - mês fechado que o BC NÃO tem: entra (mês faltando)
+    nCand = nS: nS = 0
+    For i = 1 To nCand
+        conta = ContaDaLinha(vS, idxS(i), sIdx)
+        mk = conta & "|" & ChaveComp(vS(idxS(i), sIdx(P_COMP)))
+        If Not Existe(usadas, conta) And rotulo <> "ROL" Then     ' na ROL conta nova de receita entra
+            Somar nunca, chNunca, conta, NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
+        ElseIf clsS(i) = -1 And Existe(mesesBC, mk) Then
+            Somar fechPl, chFech, mk, NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
+        Else
+            If clsS(i) = -1 Then GuardarSeNovo mesFalt, mk, True
+            nS = nS + 1: idxS(nS) = idxS(i)
+        End If
+    Next i
 
     ' grupos documento + conta + competência
     cap = oldN + nS + 1
@@ -606,6 +634,13 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
              nDif & " diferente(s); " & nRem & " removido(s)"
     If jNome > 0 And nAdd > 0 Then resumo = resumo & "; NOME: " & nNomeVolta & " devolvido(s), " & nNomeVazio & " EM BRANCO"
     nFechDif = AvisarMesesFechados(unidade, rotulo, chFech, fechBC, fechPl)
+    For Each ch In chNunca
+        a = nunca(CStr(ch))
+        AddLog unidade, rotulo, CStr(ch), Empty, 0, 0, a(0), a(1), "Conta nunca usada nesta aba do BC: " & a(0) & " linha(s) do Plano ignoradas"
+    Next ch
+    If chNunca.Count > 0 Then resumo = resumo & "; " & chNunca.Count & " conta(s) ignorada(s) por nunca terem sido usadas neste BC"
+    nMesFalt = mesFalt.Count
+    If nMesFalt > 0 Then resumo = resumo & "; " & nMesFalt & " conta(s)/mês(es) anteriores que faltavam no BC foram preenchidos"
     If nFechDif > 0 Then resumo = resumo & "; AVISO: " & nFechDif & " conta(s)/mês(es) antes de " & mIniTxt & " diferem do Plano (não mexidos, ver LOG)"
     If nFora > 0 Then
         resumo = resumo & "; " & nFora & " linha(s) do Plano com competência depois de " & mMes & " ficaram de fora"
