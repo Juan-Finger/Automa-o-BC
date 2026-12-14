@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v8 (desempenho: links abertos uma vez, cálculo só do BC, tempos no LOG)
+' Atualizar BCs - v9 (v8: desempenho; v9: PECLD na T_PCLD a partir dos relatórios CPC48)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -34,6 +34,7 @@ Private mIniComp As Long              ' 1º dia do 1º mês que pode ser alterado (
 Private mIniTxt As String             ' o mesmo em AAAA.MM, para mensagens
 Private mFontes As Collection         ' links externos abertos (ficam abertos até o fim da rodada)
 Private mTempoBase As String          ' tempo de cada consulta da Base
+Private mPCLD As ListObject           ' consulta PECLD da Base (opcional)
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -50,6 +51,7 @@ Public Sub AtualizarBCs()
     Set loBCS = AcharTabela(ThisWorkbook, "T_BCS")
     Set loOR = AcharTabelaBase("OUTRAS_RECEITAS")
     Set loCD = AcharTabelaBase("C_DIRETOS")
+    Set mPCLD = AcharTabelaBase("PECLD")       ' opcional: sem a consulta PECLD, a aba PECLD dos BCs não é mexida
     Set loROL = AcharTabelaBase("ROL")          ' opcional: sem a consulta ROL, a aba ROL dos BCs não é mexida
     If loBCS Is Nothing Then MsgBox "Não achei a tabela T_BCS (aba BCS).", vbCritical: Exit Sub
     If loOR Is Nothing Or loCD Is Nothing Then
@@ -290,6 +292,9 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     If Not loROL Is Nothing And contasROL <> "|" Then
         ' a tabela da aba ROL tem nomes diferentes nos BCs (T_ROL, _RAZAO, _ROL)
         ok3 = ProcessarTabela(wb, "T_ROL|_RAZAO|_ROL", "ROL", loROL, unidade, contasROL, resumo)
+    End If
+    If Not mPCLD Is Nothing Then
+        If Not ProcessarPECLD(wb, mPCLD, unidade, resumo) Then ok3 = False
     End If
 
     Marcar tempos, "tabelas", t
@@ -694,6 +699,229 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     End If
     resumo = resumo & ". "
     ProcessarTabela = True
+End Function
+
+'------------------------------------------------------------------------------------------
+' PECLD (tabela T_PCLD): para cada mês liberado (de "Atualizar a partir de" até o mês do BC)
+' troca as linhas do mês por:
+'   Provisão = linhas da unidade na consulta PECLD da Base (relatório CPC48 do mês)
+'   Estorno  = as Provisões do mês anterior (as do BC; ou as novas, se o mês anterior também foi trocado)
+' Mês sem nenhuma linha da unidade na Base não é mexido (relatório não saiu ou unidade fora do de-para).
+' Mês em que o BC já tem o mesmo nº de linhas e o mesmo total por movimento fica como está.
+' Colunas de fórmula (A, .ID, .Valor, .Cliente) recebem a fórmula da 1ª linha da tabela.
+Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As String, ByRef resumo As String) As Boolean
+    Dim lo As ListObject, ws As Worksheet, hdrR As Range, rng As Range
+    Dim vB As Variant, vS As Variant, nB As Long, nS As Long, ncol As Long
+    Dim i As Long, j As Long, k As Long, r As Long, cap As Long
+    Dim cP As Long, cM As Long, cV As Long, sU As Long, sP As Long
+    Dim mapa() As Long, ehForm() As Boolean, fCol() As String, nf() As String
+    Dim saida() As Variant, nOut As Long, apagar() As Boolean, nApagar As Long
+    Dim mes As Long, mesAnt As Long, ultProvIni As Long, ultProvFim As Long, ultProvMes As Long
+    Dim iniProv As Long, iniEst As Long, nProv As Long, nEst As Long
+    Dim totP As Double, totE As Double, antNP As Long, antNE As Long, antTP As Double, antTE As Double
+    Dim nTroca As Long, nMant As Long, nSem As Long, tinhaTotais As Boolean, ehTxt As Boolean
+    Dim col() As Variant, curN As Long, falta As Long, mov As String
+
+    ProcessarPECLD = True
+    Set lo = AcharTabela(wb, "T_PCLD")
+    If lo Is Nothing Then Exit Function                   ' BC sem aba PECLD (Barueri, Salvador): nada a fazer
+    If src.DataBodyRange Is Nothing Then Exit Function
+    If mIniComp = 0 Or mLimComp = 0 Then Exit Function
+    Set ws = lo.Parent
+    ncol = lo.ListColumns.Count
+    cP = IdxCol(lo, ".Período"): cM = IdxCol(lo, ".Movimento"): cV = IdxCol(lo, "Valor x Percent")
+    sU = IdxCol(src, "Unidade BC"): sP = IdxCol(src, ".Período")
+    If cP * cM * cV * sU * sP = 0 Then
+        resumo = resumo & "PECLD: colunas .Período/.Movimento/Valor x Percent não encontradas; nada mudou. "
+        AddLog unidade, "PECLD", "", Empty, 0, 0, 0, 0, "ERRO: T_PCLD ou consulta PECLD sem as colunas .Período, .Movimento, Valor x Percent, Unidade BC"
+        ProcessarPECLD = False
+        Exit Function
+    End If
+
+    ' coluna do BC -> coluna da Base (pelo nome); fórmulas e formatos pela 1ª linha do BC
+    ReDim mapa(1 To ncol): ReDim ehForm(1 To ncol): ReDim fCol(1 To ncol): ReDim nf(1 To ncol)
+    If lo.DataBodyRange Is Nothing Then
+        nB = 0
+    Else
+        nB = lo.ListRows.Count
+        vB = lo.DataBodyRange.Value
+    End If
+    For j = 1 To ncol
+        If j <> cP And j <> cM Then mapa(j) = IdxCol(src, lo.ListColumns(j).Name)
+        If nB > 0 Then
+            With lo.ListColumns(j).DataBodyRange.Cells(1, 1)
+                ehForm(j) = .HasFormula
+                If ehForm(j) Then fCol(j) = .FormulaR1C1
+                nf(j) = .NumberFormat
+            End With
+        End If
+    Next j
+    vS = src.DataBodyRange.Value
+    nS = src.ListRows.Count
+    cap = nB + nS + 10
+    ReDim saida(1 To cap, 1 To ncol)
+    If nB > 0 Then
+        ReDim apagar(1 To nB)
+    Else
+        ReDim apagar(1 To 1)
+    End If
+
+    ultProvMes = 0
+    mes = mIniComp
+    Do While mes < mLimComp
+        mesAnt = CLng(DateSerial(Year(mes), Month(mes) - 1, 1))
+        ' provisões novas do mês (Base)
+        iniProv = nOut + 1
+        For i = 1 To nS
+            If Norm(Txt(vS(i, sU))) = Norm(unidade) And PrimeiroDia(vS(i, sP)) = mes Then
+                nOut = nOut + 1
+                For j = 1 To ncol
+                    If mapa(j) > 0 Then saida(nOut, j) = vS(i, mapa(j))
+                Next j
+                saida(nOut, cP) = CDate(mes): saida(nOut, cM) = "Provisão"
+            End If
+        Next i
+        nProv = nOut - iniProv + 1
+        If nProv = 0 Then
+            nSem = nSem + 1
+            AddLog unidade, "PECLD", "", CDate(mes), 0, 0, 0, 0, "Sem linhas desta unidade na consulta PECLD para o mês: mês não mexido"
+            ultProvMes = 0
+        Else
+            ' estorno = provisões do mês anterior
+            iniEst = nOut + 1
+            If ultProvMes = mesAnt Then
+                For r = ultProvIni To ultProvFim
+                    nOut = nOut + 1
+                    For j = 1 To ncol: saida(nOut, j) = saida(r, j): Next j
+                    saida(nOut, cP) = CDate(mes): saida(nOut, cM) = "Estorno"
+                Next r
+            Else
+                For i = 1 To nB
+                    If PrimeiroDia(vB(i, cP)) = mesAnt And UCase$(Left$(Trim$(Txt(vB(i, cM))), 4)) = "PROV" Then
+                        nOut = nOut + 1
+                        For j = 1 To ncol
+                            If Not ehForm(j) Then saida(nOut, j) = vB(i, j)
+                        Next j
+                        saida(nOut, cP) = CDate(mes): saida(nOut, cM) = "Estorno"
+                    End If
+                Next i
+            End If
+            nEst = nOut - iniEst + 1
+            ' o que o BC já tem no mês
+            antNP = 0: antNE = 0: antTP = 0: antTE = 0: totP = 0: totE = 0
+            For i = 1 To nB
+                If PrimeiroDia(vB(i, cP)) = mes Then
+                    mov = UCase$(Left$(Trim$(Txt(vB(i, cM))), 4))
+                    If mov = "PROV" Then
+                        antNP = antNP + 1: antTP = antTP + NumOuZero(vB(i, cV))
+                    Else
+                        antNE = antNE + 1: antTE = antTE + NumOuZero(vB(i, cV))
+                    End If
+                End If
+            Next i
+            For r = iniProv To iniProv + nProv - 1: totP = totP + NumOuZero(saida(r, cV)): Next r
+            For r = iniEst To iniEst + nEst - 1: totE = totE + NumOuZero(saida(r, cV)): Next r
+            If antNP = nProv And antNE = nEst And Abs(antTP - totP) <= TOL And Abs(antTE - totE) <= TOL Then
+                nMant = nMant + 1
+                nOut = iniProv - 1                        ' mês igual: descarta as linhas montadas
+                ultProvMes = 0                            ' o estorno do mês seguinte sai das linhas do BC (iguais)
+            Else
+                nTroca = nTroca + 1
+                For i = 1 To nB
+                    If PrimeiroDia(vB(i, cP)) = mes Then apagar(i) = True: nApagar = nApagar + 1
+                Next i
+                AddLog unidade, "PECLD", "Provisão", CDate(mes), antNP, antTP, nProv, totP, "Provisões do mês trocadas pelas do relatório CPC48"
+                AddLog unidade, "PECLD", "Estorno", CDate(mes), antNE, antTE, nEst, totE, "Estorno = Provisões de " & Format$(CDate(mesAnt), "yyyy.mm")
+                ultProvMes = mes: ultProvIni = iniProv: ultProvFim = iniProv + nProv - 1
+            End If
+        End If
+        mes = CLng(DateSerial(Year(mes), Month(mes) + 1, 1))
+    Loop
+
+    If nTroca = 0 Then
+        resumo = resumo & "PECLD: " & nMant & " mês(es) já iguais" & IIf(nSem > 0, ", " & nSem & " sem linhas na Base", "") & ". "
+        Exit Function
+    End If
+    ' espaço abaixo da tabela
+    Set hdrR = lo.HeaderRowRange
+    falta = nOut - nApagar
+    If falta > 0 Then
+        Set rng = hdrR.Offset(nB + 1).Resize(falta)
+        If Application.WorksheetFunction.CountA(rng) > 0 Then
+            resumo = resumo & "PECLD: ERRO, há conteúdo logo abaixo da tabela; nada mudou nesta aba. "
+            AddLog unidade, "PECLD", "", Empty, 0, 0, 0, 0, "ERRO: conteúdo abaixo da T_PCLD impede incluir " & nOut & " linhas"
+            ProcessarPECLD = False
+            Exit Function
+        End If
+    End If
+    tinhaTotais = lo.ShowTotals
+    If tinhaTotais Then lo.ShowTotals = False
+    If LimparFiltros(ws) Then resumo = resumo & "PECLD: filtros da aba foram limpos. "
+
+    ' apaga em blocos, de baixo para cima
+    i = nB
+    Do While i >= 1
+        If apagar(i) Then
+            j = i
+            Do While j > 1
+                If Not apagar(j - 1) Then Exit Do
+                j = j - 1
+            Loop
+            If i - j + 1 >= lo.ListRows.Count Then
+                For k = i To j Step -1
+                    lo.ListRows(k).Delete
+                Next k
+            Else
+                lo.DataBodyRange.Rows(j).Resize(i - j + 1).Delete xlShiftUp
+            End If
+            i = j - 1
+        Else
+            i = i - 1
+        End If
+    Loop
+
+    ' inclui no fim, coluna a coluna
+    If nOut > 0 Then
+        If lo.DataBodyRange Is Nothing Then
+            curN = 0
+        Else
+            curN = lo.ListRows.Count
+        End If
+        lo.Resize hdrR.Resize(curN + nOut + 1)
+        ReDim col(1 To nOut, 1 To 1)
+        For j = 1 To ncol
+            Set rng = lo.ListColumns(j).DataBodyRange.Rows(curN + 1).Resize(nOut)
+            If ehForm(j) Then
+                rng.FormulaR1C1 = fCol(j)
+            Else
+                ehTxt = False
+                For r = 1 To nOut
+                    col(r, 1) = saida(r, j)
+                    If VarType(col(r, 1)) = vbString Then
+                        If Len(col(r, 1)) > 0 And IsNumeric(col(r, 1)) Then ehTxt = True
+                    End If
+                Next r
+                If ehTxt Then
+                    rng.NumberFormat = "@"                ' 0008, 4401, 2026: texto, sem perder zeros
+                ElseIf nf(j) <> "" Then
+                    rng.NumberFormat = nf(j)
+                End If
+                EscreverColuna rng, col
+            End If
+        Next j
+    End If
+    If tinhaTotais Then lo.ShowTotals = True
+    resumo = resumo & "PECLD: " & nTroca & " mês(es) trocados (" & nApagar & " linhas saíram, " & nOut & " entraram)" & _
+             IIf(nMant > 0, ", " & nMant & " já iguais", "") & IIf(nSem > 0, ", " & nSem & " sem linhas na Base", "") & ". "
+End Function
+
+' 1º dia do mês de uma data (Long); 0 se não for data
+Private Function PrimeiroDia(v As Variant) As Long
+    If IsDate(v) Then
+        PrimeiroDia = CLng(DateSerial(Year(CDate(v)), Month(CDate(v)), 1))
+    ElseIf IsNumeric(v) Then
+        If v > 0 Then PrimeiroDia = CLng(DateSerial(Year(CDate(CDbl(v))), Month(CDate(CDbl(v))), 1))
+    End If
 End Function
 
 ' tira filtros da aba (tabelas e autofiltro comum): o Excel não apaga linhas de tabela filtrada
