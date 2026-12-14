@@ -4,7 +4,7 @@
 //   Filtros: Empresa (do nome do arquivo) + Loc.negócios (tabela T_PECLD_UNID)
 //            + Exercício = ano do BC + mês da data da ÚLTIMA coluna = mês da pasta
 // Parâmetros (aba PARAMETROS):
-//   "Pasta PECLD" = I:\ADMINISTRATIVO\CONTROLADORIA\Interno\02 Contas a Receber\PCLD_BAIXA CREDITOS
+//   "Pasta PECLD" = <caminho da pasta PCLD na rede, até a pasta antes do ano>
 //   "Mês do BC (automático)" e "Atualizar a partir de (automático)": a macro preenche sozinha.
 // Tabela T_PECLD_UNID (aba DE-PARA): Unidade BC | Empresa | Loc.negócios   (ex.: CD ITAJAÍ 5 | 5101 | 0008)
 // Carregar como: Tabela (aba PECLD da Base).
