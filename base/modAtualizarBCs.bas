@@ -30,6 +30,8 @@ Private mNLog As Long
 Private mModo As String, mPastaSaida As String, mCarimbo As String, mAgora As Date
 Private mPastaBCs As String, mMes As String, mMesAuto As Boolean, mPastaBase As String
 Private mLimComp As Long              ' 1º dia do mês seguinte ao do BC (0 = sem limite)
+Private mIniComp As Long              ' 1º dia do 1º mês que pode ser alterado (0 = sem limite)
+Private mIniTxt As String             ' o mesmo em AAAA.MM, para mensagens
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -79,9 +81,11 @@ Public Sub AtualizarBCs()
     Next i
     If nSel = 0 Then MsgBox "Nenhum BC com Atualizar = SIM na aba BCS.", vbExclamation: Exit Sub
 
+    DefinirLimiteComp
     If MsgBox("Atualizar " & nSel & " BC(s) com os dados deste arquivo?" & vbLf & vbLf & _
               "Modo: " & mModo & IIf(mModo = "CÓPIA", " (os BCs originais não são alterados)", " (backup antes de salvar por cima)") & vbLf & _
               IIf(mPastaBCs <> "", "BCs do mês " & mMes & IIf(mMesAuto, " (pasta mais recente)", "") & ":" & vbLf & mPastaBCs & vbLf, "") & _
+              IIf(mIniTxt <> "", "Meses que podem mudar: " & IIf(mIniTxt = mMes, "só " & mMes, "de " & mIniTxt & " a " & mMes) & " (anteriores ficam como estão)" & vbLf, "") & _
               "Saída: " & mPastaSaida & vbLf & vbLf & _
               "Antes, este arquivo vai fazer Atualizar Tudo (leva alguns segundos).", vbOKCancel + vbQuestion, "Atualizar BCs") <> vbOK Then Exit Sub
 
@@ -337,7 +341,8 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     Dim totAnt As New Collection, totDep As New Collection, chaves As New Collection
     Dim nIg As Long, nNovo As Long, nDif As Long, nRem As Long, linNovo As Long, valNovo As Double
     Dim curN As Long, falta As Long, saida() As Variant, v As Variant, tinhaTotais As Boolean, obs As String
-    Dim nFora As Long, valFora As Double
+    Dim nFora As Long, valFora As Double, cls As Long
+    Dim fechBC As New Collection, fechPl As New Collection, chFech As New Collection, nFechDif As Long
     Dim totPl As New Collection, chavesPl As New Collection, mk As String, somaO As Double, somaN As Double, a As Variant, nMesIg As Long
 
     Set lo = AcharTabela(wb, nomeTab)
@@ -351,10 +356,14 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
         For i = 1 To UBound(vS, 1)
             If UCase$(Trim$(Txt(vS(i, sU)))) = UCase$(unidade) Then
                 If ContaNaLista(ContaDaLinha(vS, i, sIdx), contas) Then
-                    If CompNoLimite(vS(i, sIdx(P_COMP))) Then
+                    cls = ClasseComp(vS(i, sIdx(P_COMP)))
+                    If cls = 0 Then
                         nS = nS + 1: idxS(nS) = i
-                    Else
+                    ElseIf cls = 1 Then
                         nFora = nFora + 1: valFora = valFora + NumOuZero(vS(i, sIdx(P_VALOR)))
+                    Else
+                        ' mês fechado: não entra, só serve para avisar se o Plano mudou
+                        Somar fechPl, chFech, ContaDaLinha(vS, i, sIdx) & "|" & ChaveComp(vS(i, sIdx(P_COMP))), NumOuZero(vS(i, sIdx(P_VALOR)))
                     End If
                 End If
             End If
@@ -427,7 +436,10 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
             apagar(i) = True: nApagar = nApagar + 1          ' linha em branco sai
         Else
             conta = ContaDaLinha(vOld, i, tIdx)
-            If ContaNaLista(conta, contas) And CompNoLimite(vOld(i, tIdx(P_COMP))) Then
+            cls = 9
+            If ContaNaLista(conta, contas) Then cls = ClasseComp(vOld(i, tIdx(P_COMP)))
+            If cls = -1 Then Somar fechBC, chFech, conta & "|" & ChaveComp(vOld(i, tIdx(P_COMP))), NumOuZero(vOld(i, tIdx(P_VALOR)))
+            If cls = 0 Then
                 chave = ChaveGrupo(vOld, i, tIdx, conta)
                 g = IdGrupo(gCol, chave, nG): oG(i) = g
                 If gDoc(g) = "" Then gDoc(g) = Txt(vOld(i, tIdx(P_DOC))): gConta(g) = conta: gComp(g) = vOld(i, tIdx(P_COMP))
@@ -593,6 +605,8 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     resumo = resumo & rotulo & ": " & nIg & " doc(s) mantidos (" & nMesIg & " só porque o total do mês já batia); " & nNovo & " novo(s) (" & linNovo & " linhas, R$ " & Format$(valNovo, "#,##0") & "); " & _
              nDif & " diferente(s); " & nRem & " removido(s)"
     If jNome > 0 And nAdd > 0 Then resumo = resumo & "; NOME: " & nNomeVolta & " devolvido(s), " & nNomeVazio & " EM BRANCO"
+    nFechDif = AvisarMesesFechados(unidade, rotulo, chFech, fechBC, fechPl)
+    If nFechDif > 0 Then resumo = resumo & "; AVISO: " & nFechDif & " conta(s)/mês(es) antes de " & mIniTxt & " diferem do Plano (não mexidos, ver LOG)"
     If nFora > 0 Then
         resumo = resumo & "; " & nFora & " linha(s) do Plano com competência depois de " & mMes & " ficaram de fora"
         AddLog unidade, rotulo, "", Empty, 0, 0, nFora, valFora, "Competência depois do mês do BC (" & mMes & "): linhas do Plano não entraram"
@@ -623,20 +637,55 @@ End Function
 '------------------------------------------------------------------------------------------
 ' competência: só entra até o mês do BC (pasta 2026.10 -> até out/2026)
 Private Sub DefinirLimiteComp()
-    mLimComp = 0
+    Dim ini As String
+    mLimComp = 0: mIniComp = 0: mIniTxt = ""
     If Len(mMes) = 7 Then
         If IsNumeric(Left$(mMes, 4)) And IsNumeric(Right$(mMes, 2)) Then
             mLimComp = CLng(DateSerial(CInt(Left$(mMes, 4)), CInt(Right$(mMes, 2)) + 1, 1))
         End If
     End If
+    ' 1º mês que pode mudar: parâmetro "Atualizar a partir de (AAAA.MM)"; vazio = só o mês do BC
+    ini = NormMes(ParamValor("Atualizar a partir de (AAAA.MM)"))
+    If ini = "" Then ini = mMes
+    If Len(ini) = 7 Then
+        If IsNumeric(Left$(ini, 4)) And IsNumeric(Right$(ini, 2)) Then
+            mIniComp = CLng(DateSerial(CInt(Left$(ini, 4)), CInt(Right$(ini, 2)), 1))
+            mIniTxt = ini
+        End If
+    End If
 End Sub
 
-Private Function CompNoLimite(c As Variant) As Boolean
-    Dim k As String
-    CompNoLimite = True
-    If mLimComp = 0 Then Exit Function
+' -1 = mês fechado (antes do 1º mês liberado), 0 = pode mudar, 1 = depois do mês do BC
+Private Function ClasseComp(c As Variant) As Long
+    Dim k As String, d As Long
     k = ChaveComp(c)
-    If IsNumeric(k) And k <> "" Then CompNoLimite = (CLng(k) < mLimComp)
+    If Not IsNumeric(k) Or k = "" Then Exit Function
+    d = CLng(k)
+    If mLimComp > 0 And d >= mLimComp Then
+        ClasseComp = 1
+    ElseIf mIniComp > 0 And d < mIniComp Then
+        ClasseComp = -1
+    End If
+End Function
+
+' meses fechados: não mexe, só registra no LOG onde o total do BC difere do Plano
+Private Function AvisarMesesFechados(unidade As String, rotulo As String, chaves As Collection, _
+                                     tBC As Collection, tPl As Collection) As Long
+    Dim ch As Variant, a As Variant, d As Variant, p As Long, comp As Variant, n As Long
+    For Each ch In chaves
+        a = Array(0#, 0#): d = Array(0#, 0#)
+        If Existe(tBC, CStr(ch)) Then a = tBC(CStr(ch))
+        If Existe(tPl, CStr(ch)) Then d = tPl(CStr(ch))
+        If Abs(d(1) - a(1)) >= TOL Then
+            n = n + 1
+            p = InStr(ch, "|")
+            comp = Mid$(ch, p + 1)
+            If IsNumeric(comp) Then comp = CDate(CLng(comp))
+            AddLog unidade, rotulo, Left$(ch, p - 1), comp, a(0), a(1), d(0), d(1), _
+                   "AVISO mês fechado: BC (antes) x Plano (depois) diferem; NÃO alterado (antes de " & mIniTxt & ")"
+        End If
+    Next ch
+    AvisarMesesFechados = n
 End Function
 
 '------------------------------------------------------------------------------------------
