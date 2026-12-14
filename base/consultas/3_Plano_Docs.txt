@@ -5,9 +5,10 @@ let
     Colunas = {"Documento", "Competência", "Data de entrada", "Natureza", "Gerador", "Valor", "Unidade",
                "Código Conta", "Conta", "Código Centro de custo", "Centro de custo", "Projeto", "Histórico",
                "Estrutura da conta gerencial", "Nome da conta gerencial"},
-    MaisNovo = Table.Group(Plano_Bruto, {"Código Conta"}, {{"Arquivo usado", each
+    Bruto = Table.Buffer(Plano_Bruto),          // lê os CSVs uma vez só (era lido 2x: agrupamento + junção)
+    MaisNovo = Table.Group(Bruto, {"Código Conta"}, {{"Arquivo usado", each
         let m = List.Max([Data do arquivo]) in List.Max(Table.SelectRows(_, (r) => r[Data do arquivo] = m)[Arquivo]), type text}}),
-    ComMaisNovo = Table.NestedJoin(Plano_Bruto, {"Código Conta"}, MaisNovo, {"Código Conta"}, "N", JoinKind.LeftOuter),
+    ComMaisNovo = Table.NestedJoin(Bruto, {"Código Conta"}, MaisNovo, {"Código Conta"}, "N", JoinKind.LeftOuter),
     Expande = Table.ExpandTableColumn(ComMaisNovo, "N", {"Arquivo usado"}),
     SoMaisNovo = Table.SelectRows(Expande, each [Arquivo] = [Arquivo usado]),
     SemRepetidos = Table.Distinct(Table.RemoveColumns(SoMaisNovo, {"Arquivo usado"}), Colunas & {"Linha no arquivo"}),

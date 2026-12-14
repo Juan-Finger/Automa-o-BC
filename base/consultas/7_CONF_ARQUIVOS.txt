@@ -1,7 +1,9 @@
 // CONF_ARQUIVOS – um resumo por arquivo da pasta. Carregar em Tabela.
 // Mostra quais contas cada arquivo trouxe e se ele está sendo usado (para cada conta vale o arquivo mais novo).
 let
-    PorArquivo = Table.Group(Plano_Bruto, {"Arquivo"}, {
+    // Buffer: lê os CSVs uma vez só nesta consulta (antes a lista "Usados" era recalculada para cada arquivo)
+    Bruto = Table.Buffer(Plano_Bruto),
+    PorArquivo = Table.Group(Bruto, {"Arquivo"}, {
         {"Data do arquivo", each List.Max([Data do arquivo]), type datetime},
         {"Linhas", each Table.RowCount(_), Int64.Type},
         {"Contas no arquivo", each Text.Combine(List.Sort(List.Distinct(List.RemoveNulls([Código Conta]))), ", "), type text},
@@ -9,12 +11,16 @@ let
         {"Competência inicial", each List.Min([Competência]), type date},
         {"Competência final", each List.Max([Competência]), type date},
         {"Valor total", each List.Sum([Valor]), type number}}),
-    Usados = List.Distinct(Table.Column(Table.Group(Plano_Docs, {"Arquivo"}, {}), "Arquivo")),
+    Usados = List.Buffer(List.Distinct(Plano_Docs[Arquivo])),
     Status = Table.AddColumn(PorArquivo, "Status", each
         if List.Contains(Usados, [Arquivo]) then "USADO"
         else "IGNORADO: há arquivo mais novo da mesma conta (pode apagar)", type text),
     Contas = Table.TransformColumnTypes(Excel.CurrentWorkbook(){[Name = "T_CONTAS"]}[Content], {{"Código Conta", type text}}),
-    Faltando = List.Difference(Contas[Código Conta], List.Distinct(List.RemoveNulls(Plano_Bruto[Código Conta]))),
+    // faixa com * (ex.: 31*) conta como presente se algum código começa com ela
+    CodigosLidos = List.Buffer(List.Distinct(List.RemoveNulls(Bruto[Código Conta]))),
+    Faltando = List.Select(Contas[Código Conta], (c) => c <> null and
+        (if Text.EndsWith(c, "*") then not List.AnyTrue(List.Transform(CodigosLidos, each Text.StartsWith(_, Text.TrimEnd(c, "*"))))
+         else not List.Contains(CodigosLidos, c))),
     LinhaFalta = if List.Count(Faltando) = 0 then #table(type table [Arquivo = text, Status = text], {})
                  else #table(type table [Arquivo = text, Status = text], {{"(nenhum)", "FALTA ARQUIVO DA(S) CONTA(S): " & Text.Combine(Faltando, ", ")}}),
     Final = Table.Combine({Status, LinhaFalta})

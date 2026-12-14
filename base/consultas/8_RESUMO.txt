@@ -1,6 +1,6 @@
 // RESUMO – total por unidade × destino × conta × mês (para conferir com A01 / base do Plano). Carregar em Tabela.
 let
-    Tudo = Table.Combine({Table.SelectRows(Plano_Docs, each [Situação] = "OK"), Ajustes_Manuais}),
+    Tudo = Table.Buffer(Table.Combine({Table.SelectRows(Plano_Docs, each [Situação] = "OK"), Ajustes_Manuais})),
     Agrupado = Table.Group(Tudo, {"Unidade BC", "Destino", "Código Conta", "Competência"}, {
         {"Valor", each List.Sum([Valor]), type number},
         {"Linhas", each Table.RowCount(_), Int64.Type},
