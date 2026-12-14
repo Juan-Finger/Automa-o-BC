@@ -18,8 +18,11 @@ let
         in if Table.IsEmpty(r) or r{0}[Valor] = null then "" else Text.Trim(Text.From(r{0}[Valor])),
     Txt = (x) => if x = null then "" else Text.Trim(Text.From(x)),
     Raiz = Valor("Pasta PECLD"),
-    MesBC = Valor("Mês do BC (automático)"),                 // "2026.11"
-    MesIni = let v = Valor("Atualizar a partir de (automático)") in if v = "" then MesBC else v,
+    // "2026.11", "2026-11" ou o número 2026,1 (outubro digitado sem formato de texto) -> "2026.10"
+    NormMes = (t as text) => let p = Text.Split(Text.Replace(Text.Replace(t, ",", "."), "-", "."), ".")
+        in if t = "" or List.Count(p) < 2 then "" else p{0} & "." & Text.PadEnd(Text.Start(p{1}, 2), 2, "0"),
+    MesBC = NormMes(Valor("Mês do BC (automático)")),
+    MesIni = let v = NormMes(Valor("Atualizar a partir de (automático)")) in if v = "" then MesBC else v,
     FiltrarExercicio = Text.Upper(Valor("PECLD: só Exercício do ano do BC")) <> "NÃO",
     Ano = Text.Start(MesBC, 4),
     NumMes = (t as text) => Number.From(Text.End(t, 2)),

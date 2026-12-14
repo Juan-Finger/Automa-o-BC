@@ -1346,7 +1346,10 @@ Private Sub DefinirParam(nome As String, valor As String)
     cP = IdxCol(lo, "Parâmetro"): cV = IdxCol(lo, "Valor")
     For i = 1 To lo.ListRows.Count
         If Norm(CStr(lo.DataBodyRange.Cells(i, cP).Value)) = Norm(nome) Then
-            If CStr(lo.DataBodyRange.Cells(i, cV).Value) <> valor Then lo.DataBodyRange.Cells(i, cV).Value = valor
+            If CStr(lo.DataBodyRange.Cells(i, cV).Value) <> valor Then
+                lo.DataBodyRange.Cells(i, cV).NumberFormat = "@"     ' 2026.10 não vira o número 2026,1
+                lo.DataBodyRange.Cells(i, cV).Value = valor
+            End If
             Exit Sub
         End If
     Next i
