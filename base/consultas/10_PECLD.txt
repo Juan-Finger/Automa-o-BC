@@ -53,6 +53,12 @@ let
            otherwise DateTime.Date([Date modified]), type date),
     UmPorMes = Table.Group(ComData, {"MesPasta", "EmpresaArq"}, {{"Arq", each
         Table.First(Table.Sort(_, {{"DataArq", Order.Descending}, {"Date modified", Order.Descending}}))}}),
+    // colunas do relatório CPC48 (lista fixa: assim cada arquivo é aberto UMA vez só)
+    ColunasCPC = {"Aprov.", "UUID", "Empresa", "Exercício", "Nº documento", "Item", "Loc.negócios", "Cliente",
+        "Nome Cliente", "Montante em MI", "Cód.débito/crédito", "Valor x Percent", "Percentual CPC 48",
+        "Vencimento líquido", "Dias Vencido", "Solicitante", "Nome Solic.", "Data Criação", "Hora Criação",
+        "Status Aprov.", "Aprovador1", "Nome Aprovador1", "Data Aprov1", "Hora Aprov1", "Aprovador2",
+        "Nome Aprovador2", "Data Aprov2", "Hora Aprov2", "Data Proc.", "Data ref"},
     // 2) abre cada arquivo: 1ª aba, cabeçalho = 1ª linha que tem "Exercício"
     Ler = (bin as binary) =>
         let wb = Excel.Workbook(bin, null, true),
@@ -67,7 +73,7 @@ let
     ComNome = Table.AddColumn(Lidos, "Arquivo PECLD", each [Arq][Name], type text),
     Expande = if Table.IsEmpty(ComNome) then error Error.Record("Nenhum arquivo CPC48",
             "Não achei CPC48_<empresa>_*.xlsx nas pastas dos meses " & MesIni & " a " & MesBC & " em " & PastaAno)
-        else Table.ExpandTableColumn(ComNome, "Dados", List.Union(List.Transform(ComNome[Dados], Table.ColumnNames))),
+        else Table.ExpandTableColumn(ComNome, "Dados", ColunasCPC),
     // 3) tira a linha de total (sem Nº documento) e filtra Exercício + Data Proc.
     Tipado = Table.TransformColumns(Expande, {{"Loc.negócios", Pad4}, {"Exercício", Txt}, {"Nº documento", Txt},
         {"Item", Txt}, {"Empresa", Txt}, {"Dias Vencido", Txt}}),
@@ -79,6 +85,6 @@ let
     UnidBC = Table.ExpandTableColumn(ComUnid, "U", {"Unidade BC"}),
     Periodo = Table.AddColumn(UnidBC, ".Período", each #date(Number.From(Ano), [MesPasta], 1), type date),
     Movimento = Table.AddColumn(Periodo, ".Movimento", each "Provisão", type text),
-    Final = Table.RemoveColumns(Movimento, {"Arq", "MesPasta", "Data ref", "EmpresaArq", "DataArq"})
+    Final = Table.RemoveColumns(Movimento, {"Arq", "MesPasta", "Data ref", "EmpresaArq"}, MissingField.Ignore)
 in
     Final
