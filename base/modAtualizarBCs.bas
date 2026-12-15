@@ -732,12 +732,14 @@ End Function
 ' Pasta do parâmetro "Pasta da ocupação (Power BI)": um .xlsx exportado por unidade e mês.
 ' O mês e a unidade vêm do texto "Filtros aplicados" que o Power BI põe na A1:
 '   "Date é igual a ou está depois de 01/10/2026 e está antes de 01/11/2026" / "NOME_UNIDADE é AGQ Itajaí"
-' A tabela T_OCUP_UNID (Base) liga NOME_UNIDADE do Power BI à Unidade BC.
+' Unidade BC: pela tabela T_OCUP_UNID (Unidade BC x NOME_UNIDADE do Power BI) ou, se não estiver lá,
+' pelo nome do arquivo começando/contendo a Unidade BC (ex.: "CD ITAJAÍ 4 - 2026.10.xlsx").
 Private Sub LerOcupacao()
     Dim pasta As String, f As String, lo As ListObject, cU As Long, cN As Long, i As Long, mapa As New Collection
     Dim wbO As Workbook, ws As Worksheet, filtro As String, ini As Long, fim As Long, uniPBI As String, uniBC As String
     Dim v As Variant, jN As Long, jV As Long, r As Long, r0 As Long, nR As Long, ch As String, n As Long
     Dim nomes() As String, vals() As Double, dt As Date, ant As Variant, nArq As Long, nOk As Long
+    Dim loB As ListObject, unidsBC As String
 
     Set mOcup = New Collection: mOcupUnid = ";"
     pasta = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta da ocupação (Power BI)"))))
@@ -748,20 +750,27 @@ Private Sub LerOcupacao()
         Exit Sub
     End If
     Set lo = AcharTabela(ThisWorkbook, "T_OCUP_UNID")
-    If lo Is Nothing Then
-        AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: falta a tabela T_OCUP_UNID (colunas Unidade BC e NOME_UNIDADE)"
-        Exit Sub
+    If Not lo Is Nothing Then
+        cU = IdxCol(lo, "Unidade BC"): cN = IdxCol(lo, "NOME_UNIDADE")
+        If cU = 0 Or cN = 0 Then
+            AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: a T_OCUP_UNID precisa das colunas 'Unidade BC' e 'NOME_UNIDADE'"
+        ElseIf Not lo.DataBodyRange Is Nothing Then
+            For i = 1 To lo.ListRows.Count
+                ch = Norm(Txt(lo.DataBodyRange.Cells(i, cN).Value))
+                If ch <> "" And Not Existe(mapa, ch) Then mapa.Add Trim$(Txt(lo.DataBodyRange.Cells(i, cU).Value)), ch
+            Next i
+        End If
     End If
-    If lo.DataBodyRange Is Nothing Then Exit Sub
-    cU = IdxCol(lo, "Unidade BC"): cN = IdxCol(lo, "NOME_UNIDADE")
-    If cU = 0 Or cN = 0 Then
-        AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: a T_OCUP_UNID precisa das colunas 'Unidade BC' e 'NOME_UNIDADE'"
-        Exit Sub
+    ' unidades do T_BCS, para reconhecer pelo nome do arquivo
+    Set loB = AcharTabela(ThisWorkbook, "T_BCS")
+    unidsBC = ""
+    If Not loB Is Nothing Then
+        If Not loB.DataBodyRange Is Nothing And IdxCol(loB, "Unidade BC") > 0 Then
+            For i = 1 To loB.ListRows.Count
+                unidsBC = unidsBC & "|" & Trim$(Txt(loB.DataBodyRange.Cells(i, IdxCol(loB, "Unidade BC")).Value))
+            Next i
+        End If
     End If
-    For i = 1 To lo.ListRows.Count
-        ch = Norm(Txt(lo.DataBodyRange.Cells(i, cN).Value))
-        If ch <> "" And Not Existe(mapa, ch) Then mapa.Add Trim$(Txt(lo.DataBodyRange.Cells(i, cU).Value)), ch
-    Next i
 
     f = Dir$(pasta & "*.xlsx")
     Do While f <> ""
@@ -790,12 +799,25 @@ Private Sub LerOcupacao()
                 If r0 > 0 Then jV = jN + 1
                 If ini = 0 Or fim <> CLng(DateSerial(Year(ini), Month(ini) + 1, 1)) Or Day(CDate(ini)) <> 1 Then
                     AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: " & f & " ignorado: o filtro de data precisa ser um mês inteiro (de 01/MM até 01 do mês seguinte)"
-                ElseIf uniPBI = "" Or r0 = 0 Then
-                    AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: " & f & " ignorado: não achei o filtro NOME_UNIDADE ou a coluna NOME_EMPRESA"
-                ElseIf Not Existe(mapa, Norm(uniPBI)) Then
-                    AddLog "BASE", "OCUPAÇÃO", "", CDate(ini), 0, 0, 0, 0, "Ocupação: unidade do Power BI '" & uniPBI & "' sem linha na T_OCUP_UNID (" & f & ")"
                 Else
-                    uniBC = mapa(Norm(uniPBI))
+                    uniBC = ""
+                    If uniPBI <> "" Then
+                        If Existe(mapa, Norm(uniPBI)) Then uniBC = mapa(Norm(uniPBI))
+                    End If
+                    If uniBC = "" Then uniBC = UnidadePeloArquivo(f, unidsBC)
+                End If
+                If ini = 0 Or fim <> CLng(DateSerial(Year(ini), Month(ini) + 1, 1)) Or Day(CDate(ini)) <> 1 Then
+                    ' já avisado acima
+                ElseIf r0 = 0 Then
+                    AddLog "BASE", "OCUPAÇÃO", "", CDate(ini), 0, 0, 0, 0, "Ocupação: " & f & " ignorado: não achei a coluna NOME_EMPRESA"
+                ElseIf uniBC = "" Then
+                    AddLog "BASE", "OCUPAÇÃO", "", CDate(ini), 0, 0, 0, 0, "Ocupação: " & f & " ignorado: unidade do Power BI '" & uniPBI & _
+                           "' sem linha na T_OCUP_UNID e o nome do arquivo não traz a Unidade BC"
+                Else
+                    If uniPBI <> "" And Not Existe(mapa, Norm(uniPBI)) Then
+                        AddLog uniBC, "OCUPAÇÃO", "", CDate(ini), 0, 0, 0, 0, "Ocupação: unidade reconhecida pelo nome do arquivo " & f & _
+                               "; no Power BI ela se chama '" & uniPBI & "' (pode incluir na T_OCUP_UNID)"
+                    End If
                     nR = ws.Cells(ws.Rows.Count, jN).End(xlUp).Row - r0
                     n = 0
                     If nR > 0 Then
@@ -829,6 +851,20 @@ Private Sub LerOcupacao()
     Loop
     AddLog "BASE", "OCUPAÇÃO", "", Empty, nArq, 0, nOk, 0, "Ocupação: " & nArq & " arquivo(s) em " & pasta & "; " & nOk & " unidade/mês lidos"
 End Sub
+
+' Unidade BC cujo nome aparece no nome do arquivo (a mais longa, para "CD ITAJAÍ 1" não pegar "CD ITAJAÍ 10")
+Private Function UnidadePeloArquivo(arquivo As String, unidsBC As String) As String
+    Dim a() As String, i As Long, nA As String
+    nA = Norm(Replace(Replace(SemExtensao(arquivo), "_", " "), "-", " "))
+    a = Split(unidsBC, "|")
+    For i = 0 To UBound(a)
+        If Trim$(a(i)) <> "" Then
+            If InStr(1, " " & nA & " ", " " & Norm(a(i)) & " ") > 0 Then
+                If Len(a(i)) > Len(UnidadePeloArquivo) Then UnidadePeloArquivo = Trim$(a(i))
+            End If
+        End If
+    Next i
+End Function
 
 ' data dd/mm/aaaa logo depois do marcador no texto de filtros do Power BI (0 se não achar)
 Private Function DataDoFiltro(filtro As String, marcador As String) As Long
