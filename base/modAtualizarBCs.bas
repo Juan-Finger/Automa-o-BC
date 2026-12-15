@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada para o inteiro mais próximo)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -803,7 +803,8 @@ Private Sub LerOcupacao()
                         ReDim nomes(1 To nR): ReDim vals(1 To nR)
                         For r = 1 To nR
                             If Trim$(Txt(v(r, 1))) <> "" And Not IsError(v(r, 2)) Then
-                                n = n + 1: nomes(n) = Trim$(Txt(v(r, 1))): vals(n) = NumOuZero(v(r, 2))
+                                ' quebrado -> inteiro mais próximo (0,5 sobe; o Round do VBA arredondaria 0,5 para o par)
+                                n = n + 1: nomes(n) = Trim$(Txt(v(r, 1))): vals(n) = Application.WorksheetFunction.Round(NumOuZero(v(r, 2)), 0)
                             End If
                         Next r
                     End If
@@ -863,6 +864,7 @@ Private Function NomeOcup(ByVal s As String) As String
 End Function
 
 ' grava a ocupação do Power BI na aba OCUPAÇÃO (layout: C = NOMES do Power BI, D = tipo, linha 1 = meses)
+' Valor do Power BI arredondado para o inteiro mais próximo (2661,57 -> 2662; 87,58 -> 88).
 ' Só linhas de tipo "PP ..." ou "Armazém" (o Power BI traz posições); m², Pátio, Lonado e DESCONSIDERAR não mudam.
 ' Nome: igual (sem acento/pontuação) ou um começando pelo outro (o Power BI corta em 30 letras), se só um servir.
 ' Cliente do BC que o Power BI não traz: não mexe (só avisa se o BC tem valor). Cliente do Power BI sem linha: LOG.
