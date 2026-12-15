@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -40,6 +40,8 @@ Private mLiberadas As String          ' ";unidade|conta;" que entram mesmo nunca
 Private mExportar As Boolean          ' exportar a C_Diretos de cada BC para a operação (identificar clientes)
 Private mExpIni As Long, mExpIniTxt As String, mPastaExp As String
 Private mPrincipal As Boolean         ' incluir na Principal (RESULT_novo) os meses que faltam
+Private mOcup As Collection           ' ocupação do Power BI: chave "unidade|mês" -> Array(nomes, valores, n, arquivo, data)
+Private mOcupUnid As String           ' ";unidade;" das unidades com ocupação lida
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -129,6 +131,8 @@ Public Sub AtualizarBCs()
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     Application.DisplayAlerts = False
+    Application.StatusBar = "Lendo os arquivos de ocupação do Power BI..."
+    LerOcupacao
     On Error GoTo Falhou
 
     For i = 1 To loBCS.ListRows.Count
@@ -308,6 +312,11 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     End If
     If mPrincipal Then
         If Not ProcessarPrincipal(wb, unidade, resumo) Then ok3 = False
+    End If
+    If Not mOcup Is Nothing Then
+        If mOcup.Count > 0 Then
+            If Not ProcessarOcupacao(wb, unidade, resumo) Then ok3 = False
+        End If
     End If
 
     Marcar tempos, "tabelas", t
@@ -716,6 +725,252 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     End If
     resumo = resumo & ". "
     ProcessarTabela = True
+End Function
+
+'------------------------------------------------------------------------------------------
+' OCUPAÇÃO (Power BI, medida "média de posições por cliente")
+' Pasta do parâmetro "Pasta da ocupação (Power BI)": um .xlsx exportado por unidade e mês.
+' O mês e a unidade vêm do texto "Filtros aplicados" que o Power BI põe na A1:
+'   "Date é igual a ou está depois de 01/10/2026 e está antes de 01/11/2026" / "NOME_UNIDADE é AGQ Itajaí"
+' A tabela T_OCUP_UNID (Base) liga NOME_UNIDADE do Power BI à Unidade BC.
+Private Sub LerOcupacao()
+    Dim pasta As String, f As String, lo As ListObject, cU As Long, cN As Long, i As Long, mapa As New Collection
+    Dim wbO As Workbook, ws As Worksheet, filtro As String, ini As Long, fim As Long, uniPBI As String, uniBC As String
+    Dim v As Variant, jN As Long, jV As Long, r As Long, r0 As Long, nR As Long, ch As String, n As Long
+    Dim nomes() As String, vals() As Double, dt As Date, ant As Variant, nArq As Long, nOk As Long
+
+    Set mOcup = New Collection: mOcupUnid = ";"
+    pasta = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta da ocupação (Power BI)"))))
+    If pasta = "" Then Exit Sub
+    If Right$(pasta, 1) <> "\" Then pasta = pasta & "\"
+    If Dir$(pasta, vbDirectory) = "" Then
+        AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: pasta não encontrada: " & pasta
+        Exit Sub
+    End If
+    Set lo = AcharTabela(ThisWorkbook, "T_OCUP_UNID")
+    If lo Is Nothing Then
+        AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: falta a tabela T_OCUP_UNID (colunas Unidade BC e NOME_UNIDADE)"
+        Exit Sub
+    End If
+    If lo.DataBodyRange Is Nothing Then Exit Sub
+    cU = IdxCol(lo, "Unidade BC"): cN = IdxCol(lo, "NOME_UNIDADE")
+    If cU = 0 Or cN = 0 Then
+        AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: a T_OCUP_UNID precisa das colunas 'Unidade BC' e 'NOME_UNIDADE'"
+        Exit Sub
+    End If
+    For i = 1 To lo.ListRows.Count
+        ch = Norm(Txt(lo.DataBodyRange.Cells(i, cN).Value))
+        If ch <> "" And Not Existe(mapa, ch) Then mapa.Add Trim$(Txt(lo.DataBodyRange.Cells(i, cU).Value)), ch
+    Next i
+
+    f = Dir$(pasta & "*.xlsx")
+    Do While f <> ""
+        If Left$(f, 2) <> "~$" Then
+            nArq = nArq + 1
+            Set wbO = Nothing
+            On Error Resume Next
+            Set wbO = Workbooks.Open(Filename:=pasta & f, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
+            On Error GoTo 0
+            If wbO Is Nothing Then
+                AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: não consegui abrir " & f
+            Else
+                Set ws = wbO.Worksheets(1)
+                filtro = Replace(Txt(ws.Range("A1").Value), vbCr, vbLf)
+                ini = DataDoFiltro(filtro, "depois de ")
+                fim = DataDoFiltro(filtro, "antes de ")
+                uniPBI = TextoDoFiltro(filtro, "NOME_UNIDADE é ")
+                ' cabeçalho: a linha com NOME_EMPRESA (nas primeiras 10)
+                r0 = 0: jN = 0: jV = 0
+                For r = 1 To 10
+                    For i = 1 To 5
+                        If Norm(Txt(ws.Cells(r, i).Value)) = "nome_empresa" Then r0 = r: jN = i
+                    Next i
+                    If r0 > 0 Then Exit For
+                Next r
+                If r0 > 0 Then jV = jN + 1
+                If ini = 0 Or fim <> CLng(DateSerial(Year(ini), Month(ini) + 1, 1)) Or Day(CDate(ini)) <> 1 Then
+                    AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: " & f & " ignorado: o filtro de data precisa ser um mês inteiro (de 01/MM até 01 do mês seguinte)"
+                ElseIf uniPBI = "" Or r0 = 0 Then
+                    AddLog "BASE", "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: " & f & " ignorado: não achei o filtro NOME_UNIDADE ou a coluna NOME_EMPRESA"
+                ElseIf Not Existe(mapa, Norm(uniPBI)) Then
+                    AddLog "BASE", "OCUPAÇÃO", "", CDate(ini), 0, 0, 0, 0, "Ocupação: unidade do Power BI '" & uniPBI & "' sem linha na T_OCUP_UNID (" & f & ")"
+                Else
+                    uniBC = mapa(Norm(uniPBI))
+                    nR = ws.Cells(ws.Rows.Count, jN).End(xlUp).Row - r0
+                    n = 0
+                    If nR > 0 Then
+                        v = ws.Cells(r0 + 1, jN).Resize(nR, 2).Value
+                        ReDim nomes(1 To nR): ReDim vals(1 To nR)
+                        For r = 1 To nR
+                            If Trim$(Txt(v(r, 1))) <> "" And Not IsError(v(r, 2)) Then
+                                n = n + 1: nomes(n) = Trim$(Txt(v(r, 1))): vals(n) = NumOuZero(v(r, 2))
+                            End If
+                        Next r
+                    End If
+                    If n > 0 Then
+                        ch = Norm(uniBC) & "|" & ini
+                        dt = FileDateTime(pasta & f)
+                        If Existe(mOcup, ch) Then
+                            ant = mOcup(ch)
+                            AddLog uniBC, "OCUPAÇÃO", "", CDate(ini), 0, 0, 0, 0, "Ocupação: dois arquivos do mesmo mês (" & ant(3) & " e " & f & "); vale o mais novo"
+                            If dt > ant(4) Then mOcup.Remove ch: mOcup.Add Array(nomes, vals, n, f, dt), ch
+                        Else
+                            mOcup.Add Array(nomes, vals, n, f, dt), ch
+                            nOk = nOk + 1
+                            If InStr(mOcupUnid, ";" & Norm(uniBC) & ";") = 0 Then mOcupUnid = mOcupUnid & Norm(uniBC) & ";"
+                        End If
+                    End If
+                End If
+                wbO.Close SaveChanges:=False
+            End If
+        End If
+        f = Dir$()
+    Loop
+    AddLog "BASE", "OCUPAÇÃO", "", Empty, nArq, 0, nOk, 0, "Ocupação: " & nArq & " arquivo(s) em " & pasta & "; " & nOk & " unidade/mês lidos"
+End Sub
+
+' data dd/mm/aaaa logo depois do marcador no texto de filtros do Power BI (0 se não achar)
+Private Function DataDoFiltro(filtro As String, marcador As String) As Long
+    Dim p As Long, t As String
+    p = InStr(1, filtro, marcador, vbTextCompare)
+    If p = 0 Then Exit Function
+    t = Mid$(filtro, p + Len(marcador), 10)
+    If Mid$(t, 3, 1) <> "/" Or Mid$(t, 6, 1) <> "/" Then Exit Function
+    If Not IsNumeric(Left$(t, 2)) Or Not IsNumeric(Mid$(t, 4, 2)) Or Not IsNumeric(Right$(t, 4)) Then Exit Function
+    DataDoFiltro = CLng(DateSerial(CInt(Right$(t, 4)), CInt(Mid$(t, 4, 2)), CInt(Left$(t, 2))))
+End Function
+
+' resto da linha depois do marcador ("NOME_UNIDADE é AGQ Itajaí" -> "AGQ Itajaí")
+Private Function TextoDoFiltro(filtro As String, marcador As String) As String
+    Dim p As Long, q As Long
+    p = InStr(1, filtro, marcador, vbTextCompare)
+    If p = 0 Then Exit Function
+    p = p + Len(marcador)
+    q = InStr(p, filtro, vbLf)
+    If q = 0 Then q = Len(filtro) + 1
+    TextoDoFiltro = Trim$(Mid$(filtro, p, q - p))
+End Function
+
+' nome de cliente para comparar: sem acento, maiúsculas, pontuação vira espaço
+Private Function NomeOcup(ByVal s As String) As String
+    Dim i As Long, c As String
+    s = Replace(s, Chr$(160), " ")
+    For i = 1 To Len(s)
+        c = Mid$(s, i, 1)
+        If InStr(".,-/&()'""", c) > 0 Then Mid$(s, i, 1) = " "
+    Next i
+    NomeOcup = Norm(s)
+End Function
+
+' grava a ocupação do Power BI na aba OCUPAÇÃO (layout: C = NOMES do Power BI, D = tipo, linha 1 = meses)
+' Só linhas de tipo "PP ..." ou "Armazém" (o Power BI traz posições); m², Pátio, Lonado e DESCONSIDERAR não mudam.
+' Nome: igual (sem acento/pontuação) ou um começando pelo outro (o Power BI corta em 30 letras), se só um servir.
+' Cliente do BC que o Power BI não traz: não mexe (só avisa se o BC tem valor). Cliente do Power BI sem linha: LOG.
+Private Function ProcessarOcupacao(wb As Workbook, unidade As String, ByRef resumo As String) As Boolean
+    Dim ws As Worksheet, ultLin As Long, c As Long, r As Long, mes As Long, i As Long, k As Long, ch As String
+    Dim it As Variant, nomesP() As String, valsP() As Double, nP As Long, usadoP() As Boolean, chP() As String
+    Dim vCD As Variant, nL As Long, linR() As Long, linN() As String, ehPP() As Boolean, cand As Long, nCand As Long
+    Dim nGrav As Long, nMeses As Long, nNovos As Long, ant As Double, txtMeses As String, msg As String
+
+    ProcessarOcupacao = True
+    If InStr(mOcupUnid, ";" & Norm(unidade) & ";") = 0 Then Exit Function      ' nenhum arquivo desta unidade
+    On Error Resume Next
+    Set ws = wb.Worksheets("OCUPAÇÃO")
+    On Error GoTo 0
+    If ws Is Nothing Then
+        resumo = resumo & "Ocupação: BC sem aba OCUPAÇÃO. "
+        Exit Function
+    End If
+    If Norm(Txt(ws.Cells(1, 3).Value)) <> "nomes" Then
+        resumo = resumo & "Ocupação: aba OCUPAÇÃO com layout diferente (preencher à mão). "
+        AddLog unidade, "OCUPAÇÃO", "", Empty, 0, 0, 0, 0, "Ocupação: layout diferente do padrão (C1 = NOMES); não preenchida"
+        Exit Function
+    End If
+    ultLin = ws.Cells(ws.Rows.Count, 3).End(xlUp).Row
+    If ultLin < 2 Then Exit Function
+    vCD = ws.Range("C1:D" & ultLin).Value
+    ReDim linR(1 To ultLin): ReDim linN(1 To ultLin): ReDim ehPP(1 To ultLin)
+    For r = 2 To ultLin
+        ch = Trim$(Txt(vCD(r, 1)))
+        If ch <> "" And ch <> "-" And ch <> "--" Then
+            nL = nL + 1: linR(nL) = r: linN(nL) = NomeOcup(ch)
+            ch = Norm(Txt(vCD(r, 2)))
+            ehPP(nL) = (Left$(ch, 2) = "pp" Or ch = "armazem")
+        End If
+    Next r
+
+    For c = 5 To 20
+        mes = PrimeiroDia(ws.Cells(1, c).Value)
+        If mes > 0 And (mIniComp = 0 Or mes >= mIniComp) And (mLimComp = 0 Or mes < mLimComp) Then
+            If Existe(mOcup, Norm(unidade) & "|" & mes) Then
+                it = mOcup(Norm(unidade) & "|" & mes)
+                nomesP = it(0): valsP = it(1): nP = it(2)
+                ReDim usadoP(1 To nP): ReDim chP(1 To nP)
+                For i = 1 To nP: chP(i) = NomeOcup(nomesP(i)): Next i
+                nMeses = nMeses + 1
+                txtMeses = txtMeses & IIf(txtMeses = "", "", ", ") & Format$(CDate(mes), "mm/yyyy")
+                For k = 1 To nL
+                    If ehPP(k) Then
+                        ' igual; senão um começa pelo outro (só se for um único)
+                        cand = 0
+                        For i = 1 To nP
+                            If chP(i) = linN(k) Then cand = i: Exit For
+                        Next i
+                        If cand = 0 Then
+                            nCand = 0
+                            For i = 1 To nP
+                                If Len(chP(i)) >= 8 And Len(linN(k)) >= 8 Then
+                                    If Left$(chP(i), Len(linN(k))) = linN(k) Or Left$(linN(k), Len(chP(i))) = chP(i) Then cand = i: nCand = nCand + 1
+                                End If
+                            Next i
+                            If nCand > 1 Then
+                                AddLog unidade, "OCUPAÇÃO", Txt(vCD(linR(k), 1)), CDate(mes), 0, 0, 0, 0, "Ocupação: nome bate com mais de um cliente do Power BI; não preenchido"
+                                cand = 0
+                            End If
+                        End If
+                        If cand > 0 Then
+                            If usadoP(cand) Then
+                                AddLog unidade, "OCUPAÇÃO", Txt(vCD(linR(k), 1)), CDate(mes), 0, 0, 0, valsP(cand), "Ocupação: '" & nomesP(cand) & "' já foi usado em outra linha; esta não foi preenchida"
+                            ElseIf ws.Cells(linR(k), c).HasFormula Then
+                                usadoP(cand) = True
+                                AddLog unidade, "OCUPAÇÃO", Txt(vCD(linR(k), 1)), CDate(mes), 0, 0, 0, valsP(cand), "Ocupação: célula com fórmula; não alterada"
+                            Else
+                                usadoP(cand) = True
+                                ant = NumOuZero(ws.Cells(linR(k), c).Value)
+                                If Abs(ant - valsP(cand)) > 0.005 Or IsEmpty(ws.Cells(linR(k), c).Value) Then
+                                    ws.Cells(linR(k), c).Value = valsP(cand)
+                                    nGrav = nGrav + 1
+                                    AddLog unidade, "OCUPAÇÃO", Txt(vCD(linR(k), 1)), CDate(mes), 0, ant, 0, valsP(cand), "Ocupação do Power BI (" & nomesP(cand) & ")"
+                                End If
+                            End If
+                        ElseIf NumOuZero(ws.Cells(linR(k), c).Value) <> 0 Then
+                            AddLog unidade, "OCUPAÇÃO", Txt(vCD(linR(k), 1)), CDate(mes), 0, NumOuZero(ws.Cells(linR(k), c).Value), 0, 0, _
+                                   "Ocupação: o BC tem valor e o Power BI não traz este cliente no mês; não alterado"
+                        End If
+                    End If
+                Next k
+                ' clientes do Power BI que não acharam linha
+                For i = 1 To nP
+                    If Not usadoP(i) Then
+                        msg = "sem linha na OCUPAÇÃO (incluir a linha e o NOMES_SAP)"
+                        For k = 1 To nL
+                            If Not ehPP(k) Then
+                                If linN(k) = chP(i) Or (Len(chP(i)) >= 8 And Len(linN(k)) >= 8 And (Left$(chP(i), Len(linN(k))) = linN(k) Or Left$(linN(k), Len(chP(i))) = chP(i))) Then
+                                    msg = "na OCUPAÇÃO como '" & Txt(vCD(linR(k), 2)) & "' (não preenchido automaticamente)": Exit For
+                                End If
+                            End If
+                        Next k
+                        nNovos = nNovos + 1
+                        AddLog unidade, "OCUPAÇÃO", nomesP(i), CDate(mes), 0, 0, 0, valsP(i), "Ocupação: cliente do Power BI " & msg
+                    End If
+                Next i
+            End If
+        End If
+    Next c
+    If nMeses > 0 Then
+        resumo = resumo & "Ocupação " & txtMeses & ": " & nGrav & " valor(es) gravado(s)" & _
+                 IIf(nNovos > 0, "; " & nNovos & " cliente(s) do Power BI sem linha no BC (ver LOG)", "") & ". "
+    End If
 End Function
 
 '------------------------------------------------------------------------------------------
