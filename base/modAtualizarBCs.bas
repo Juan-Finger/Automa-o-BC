@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v11 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS para a operação)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -1254,6 +1254,383 @@ FalhouExp:
     If mNLog >= 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "ERRO na exportação para a operação: " & Err.Description
     On Error Resume Next
     If Not nb Is Nothing Then nb.Close SaveChanges:=False
+End Function
+
+'------------------------------------------------------------------------------------------
+' VOLTA DA OPERAÇÃO: lê "<UNIDADE> - C_DIRETOS *.xlsx" preenchidos pela operação e grava NOME
+' (e o rateio, se a operação dividiu linhas) na C_Diretos do BC de cada unidade com Atualizar = SIM.
+' Grupo = Documento + Código Conta + Competência:
+'   total do grupo igual no arquivo e no BC -> as linhas do BC são trocadas pelas do arquivo (se algo mudou)
+'   total diferente ou grupo que não está no BC -> nada muda, vai para o LOG
+' Onde grava: modo CÓPIA -> nova cópia <BC>_NOMES_<data> a partir do _ATUALIZADO_ mais recente (ou do original);
+'             modo ORIGINAL -> backup na pasta de saída e salva no próprio BC.
+Public Sub ImportarNomesOperacao()
+    Dim loBCS As ListObject, i As Long, unidade As String, caminho As String, status As String
+    Dim cU As Long, cArq As Long, cAtu As Long, cStatus As Long, cData As Long, nSel As Long
+    Dim calcAnt As XlCalculation, calcSalvarAnt As Boolean, pastaRet As String
+
+    mNomes = Split("|" & COLS_PLANO, "|")
+    mAgora = Now
+    mCarimbo = Format$(mAgora, "yyyymmdd_hhnn")
+    If Not PrepararPastaBase() Then Exit Sub
+    Set loBCS = AcharTabela(ThisWorkbook, "T_BCS")
+    If loBCS Is Nothing Then MsgBox "Não achei a tabela T_BCS (aba BCS).", vbCritical: Exit Sub
+    If loBCS.DataBodyRange Is Nothing Then MsgBox "A tabela T_BCS está vazia.", vbExclamation: Exit Sub
+    mModo = UCase$(Trim$(ParamValor("Modo de gravação")))
+    If mModo <> "ORIGINAL" Then mModo = "CÓPIA"
+    mPastaBCs = ResolverPastaBCs()
+    mPastaSaida = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de saída (cópias e backups)"))))
+    If mPastaSaida = "" Then mPastaSaida = ThisWorkbook.Path & "\BCs_atualizados"
+    If Right$(mPastaSaida, 1) <> "\" Then mPastaSaida = mPastaSaida & "\"
+    If Not CriarPasta(mPastaSaida) Then MsgBox "Não consegui criar a pasta de saída:" & vbLf & mPastaSaida, vbCritical: Exit Sub
+    DefinirLimiteComp
+    mExportar = True
+    If Not DefinirExportacao() Then Exit Sub
+    pastaRet = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de retorno da operação"))))
+    If pastaRet = "" Then pastaRet = mPastaExp
+    If Right$(pastaRet, 1) <> "\" Then pastaRet = pastaRet & "\"
+
+    cU = IdxCol(loBCS, "Unidade BC"): cArq = IdxCol(loBCS, "Arquivo do BC"): cAtu = IdxCol(loBCS, "Atualizar")
+    cStatus = IdxCol(loBCS, "Status"): cData = IdxCol(loBCS, "Última atualização")
+    For i = 1 To loBCS.ListRows.Count
+        If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then nSel = nSel + 1
+    Next i
+    If nSel = 0 Then MsgBox "Nenhum BC com Atualizar = SIM na aba BCS.", vbExclamation: Exit Sub
+    If MsgBox("Trazer o NOME preenchido pela operação para " & nSel & " BC(s)?" & vbLf & vbLf & _
+              "Arquivos da operação: " & pastaRet & vbLf & _
+              "Modo: " & mModo & IIf(mModo = "CÓPIA", " (grava <BC>_NOMES_<data> na pasta de saída, a partir do _ATUALIZADO_ mais recente)", " (backup e salva no próprio BC)"), _
+              vbOKCancel + vbQuestion, "Importar nomes da operação") <> vbOK Then Exit Sub
+
+    ReDim mLog(1 To 11, 1 To 1): mNLog = 0
+    Set mFontes = New Collection
+    calcAnt = Application.Calculation: calcSalvarAnt = Application.CalculateBeforeSave
+    Application.Calculation = xlCalculationManual: Application.CalculateBeforeSave = False
+    Application.ScreenUpdating = False: Application.EnableEvents = False: Application.DisplayAlerts = False
+    On Error GoTo Falhou
+    For i = 1 To loBCS.ListRows.Count
+        If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then
+            unidade = Trim$(Txt(loBCS.DataBodyRange.Cells(i, cU).Value))
+            caminho = ResolverArquivo(MontarCaminho(Txt(loBCS.DataBodyRange.Cells(i, cArq).Value)))
+            Application.StatusBar = "Trazendo nomes da operação: " & unidade & "..."
+            status = ImportarNomesUmBC(unidade, caminho, pastaRet)
+            If cStatus > 0 Then loBCS.DataBodyRange.Cells(i, cStatus).Value = "NOMES: " & status
+            If cData > 0 Then loBCS.DataBodyRange.Cells(i, cData).Value = mAgora
+        End If
+    Next i
+Limpeza:
+    On Error Resume Next
+    FecharFontes mFontes
+    Application.CalculateBeforeSave = calcSalvarAnt
+    Application.Calculation = calcAnt
+    Application.ScreenUpdating = True: Application.EnableEvents = True: Application.DisplayAlerts = True
+    Application.StatusBar = False
+    GravarLog
+    On Error GoTo 0
+    MsgBox "Pronto. Veja a coluna Status na aba BCS e o detalhe na aba LOG_BC.", vbInformation, "Importar nomes da operação"
+    Exit Sub
+Falhou:
+    MsgBox "Erro inesperado: " & Err.Description, vbCritical
+    Resume Limpeza
+End Sub
+
+Private Function ImportarNomesUmBC(unidade As String, caminho As String, pastaRet As String) As String
+    Dim arqOp As String, f As String, dt As Date, dtMax As Date, nomeArq As String, base As String, destino As String
+    Dim wbOp As Workbook, wb As Workbook, vOp As Variant, hOp As Variant, resumo As String, msgErro As String
+    Dim usarAberto As Boolean, wbAberto As Workbook, ok As Boolean, lt As ListObject
+
+    ' arquivo da operação mais recente desta unidade
+    f = Dir$(pastaRet & unidade & " - C_DIRETOS *.xlsx")
+    Do While f <> ""
+        If Left$(f, 2) <> "~$" Then
+            dt = FileDateTime(pastaRet & f)
+            If arqOp = "" Or dt > dtMax Then arqOp = pastaRet & f: dtMax = dt
+        End If
+        f = Dir$()
+    Loop
+    If arqOp = "" Then
+        ImportarNomesUmBC = "sem arquivo da operação em " & pastaRet
+        AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "Volta da operação: nenhum arquivo '" & unidade & " - C_DIRETOS *.xlsx'"
+        Exit Function
+    End If
+    If caminho = "" Or Dir$(caminho) = "" Then ImportarNomesUmBC = "ARQUIVO DO BC NÃO ENCONTRADO": Exit Function
+
+    On Error GoTo Erro
+    ' lê o arquivo da operação (tabela C_DIRETOS_OPERACAO ou a 1ª tabela; sem tabela: região de A1)
+    Set wbOp = Workbooks.Open(Filename:=arqOp, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
+    If wbOp.Worksheets(1).ListObjects.Count > 0 Then
+        Set lt = wbOp.Worksheets(1).ListObjects(1)
+        hOp = lt.HeaderRowRange.Value
+        If Not lt.DataBodyRange Is Nothing Then vOp = lt.DataBodyRange.Value
+    Else
+        With wbOp.Worksheets(1).Range("A1").CurrentRegion
+            hOp = .Rows(1).Value
+            If .Rows.Count > 1 Then vOp = .Offset(1).Resize(.Rows.Count - 1).Value
+        End With
+    End If
+    wbOp.Close SaveChanges:=False: Set wbOp = Nothing
+    If IsEmpty(vOp) Then ImportarNomesUmBC = "arquivo da operação vazio": Exit Function
+
+    ' BC de destino
+    nomeArq = Mid$(caminho, InStrRev(caminho, "\") + 1)
+    Set wbAberto = ArquivoAberto(caminho)
+    If mModo = "CÓPIA" Then
+        base = UltimoAtualizado(nomeArq)
+        If base = "" Then base = caminho
+        destino = mPastaSaida & SemExtensao(nomeArq) & "_NOMES_" & mCarimbo & Extensao(nomeArq)
+        If ArquivoAberto(base) Is Nothing Then
+            FileCopy base, destino
+        Else
+            ArquivoAberto(base).SaveCopyAs destino
+        End If
+        Set wb = Workbooks.Open(Filename:=destino, UpdateLinks:=0)
+    Else
+        If Not wbAberto Is Nothing Then
+            If wbAberto.ReadOnly Or Not wbAberto.Saved Then ImportarNomesUmBC = "O BC ESTÁ ABERTO (somente leitura ou com alterações): feche e rode de novo": Exit Function
+            wbAberto.SaveCopyAs mPastaSaida & SemExtensao(nomeArq) & "_BACKUP_" & mCarimbo & Extensao(nomeArq)
+            Set wb = wbAberto: usarAberto = True
+        Else
+            FileCopy caminho, mPastaSaida & SemExtensao(nomeArq) & "_BACKUP_" & mCarimbo & Extensao(nomeArq)
+            Set wb = Workbooks.Open(Filename:=caminho, UpdateLinks:=0)
+        End If
+    End If
+
+    AbrirFontes wb, mFontes
+    ok = AplicarNomes(wb, hOp, vOp, unidade, resumo)
+    RecalcularBC wb
+    If usarAberto Then
+        wb.Save
+    Else
+        wb.Close SaveChanges:=True
+    End If
+    Set wb = Nothing
+    ImportarNomesUmBC = IIf(ok, "OK", "VER LOG") & " | " & resumo & " | arquivo da operação: " & Mid$(arqOp, InStrRev(arqOp, "\") + 1) & _
+                        IIf(mModo = "CÓPIA", " | salvo em " & destino, "")
+    Exit Function
+Erro:
+    msgErro = Err.Description
+    On Error Resume Next
+    If Not wbOp Is Nothing Then wbOp.Close SaveChanges:=False
+    If Not wb Is Nothing And Not usarAberto Then wb.Close SaveChanges:=False
+    If mModo = "CÓPIA" And destino <> "" Then Kill destino
+    ImportarNomesUmBC = "ERRO: " & msgErro & IIf(usarAberto, " (feche o BC SEM salvar; o backup está na pasta de saída)", " (nada foi salvo neste BC)")
+    AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "ERRO na volta da operação: " & msgErro
+End Function
+
+' _ATUALIZADO_ mais recente deste BC na pasta de saída ("" se não houver)
+Private Function UltimoAtualizado(nomeArq As String) As String
+    Dim f As String, dt As Date, dtMax As Date
+    f = Dir$(mPastaSaida & SemExtensao(nomeArq) & "_ATUALIZADO_*" & Extensao(nomeArq))
+    Do While f <> ""
+        dt = FileDateTime(mPastaSaida & f)
+        If UltimoAtualizado = "" Or dt > dtMax Then UltimoAtualizado = mPastaSaida & f: dtMax = dt
+        f = Dir$()
+    Loop
+End Function
+
+' troca, grupo a grupo (Documento + Conta + Competência), as linhas da C_Diretos pelas do arquivo da operação
+Private Function AplicarNomes(wb As Workbook, hOp As Variant, vOp As Variant, unidade As String, ByRef resumo As String) As Boolean
+    Dim lo As ListObject, ws As Worksheet, hdrR As Range, rng As Range, vB As Variant, nB As Long, ncol As Long
+    Dim i As Long, j As Long, k As Long, r As Long, g As Long, nG As Long, nOp As Long
+    Dim cD As Long, cC As Long, cM As Long, cV As Long, cN As Long, oD As Long, oC As Long, oM As Long, oV As Long, oN As Long
+    Dim mapa() As Long, ehForm() As Boolean, fCol() As String, nf() As String
+    Dim grp As New Collection, ch As String, gOpSum() As Double, gOpN() As Long, gBSum() As Double, gBN() As Long
+    Dim gOpSig() As String, gBSig() As String, gTroca() As Boolean, gTemB() As Boolean
+    Dim apagar() As Boolean, nApagar As Long, saida() As Variant, nOut As Long, col() As Variant
+    Dim nTroca As Long, nIgual As Long, nDifTot As Long, nSemBC As Long, nNomes As Long, nRateio As Long
+    Dim tinhaTotais As Boolean, curN As Long, falta As Long, ehTxt As Boolean, x As Variant
+
+    AplicarNomes = True
+    Set lo = AcharTabela(wb, "C_Diretos")
+    If lo Is Nothing Then resumo = "BC sem tabela C_Diretos": AplicarNomes = False: Exit Function
+    Set ws = lo.Parent
+    ncol = lo.ListColumns.Count
+    cD = IdxCol(lo, "Documento"): cC = IdxCol(lo, "Código Conta"): cM = IdxCol(lo, "Competência"): cV = IdxCol(lo, "Valor")
+    cN = IdxCol(lo, "NOME"): If cN = 0 Then cN = IdxCol(lo, "NOME CLIENTE")
+    oD = IdxHdr(hOp, "Documento"): oC = IdxHdr(hOp, "Código Conta"): oM = IdxHdr(hOp, "Competência"): oV = IdxHdr(hOp, "Valor")
+    oN = IdxHdr(hOp, "NOME"): If oN = 0 Then oN = IdxHdr(hOp, "NOME CLIENTE")
+    If cD * cC * cM * cV * cN = 0 Or oD * oC * oM * oV * oN = 0 Then
+        resumo = "colunas Documento / Código Conta / Competência / Valor / NOME não encontradas no BC ou no arquivo da operação"
+        AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "Volta da operação: " & resumo
+        AplicarNomes = False: Exit Function
+    End If
+    If lo.DataBodyRange Is Nothing Then resumo = "C_Diretos vazia": AplicarNomes = False: Exit Function
+    nB = lo.ListRows.Count: vB = lo.DataBodyRange.Value
+    nOp = UBound(vOp, 1)
+    ReDim mapa(1 To ncol): ReDim ehForm(1 To ncol): ReDim fCol(1 To ncol): ReDim nf(1 To ncol)
+    For j = 1 To ncol
+        mapa(j) = IdxHdr(hOp, lo.ListColumns(j).Name)
+        With lo.ListColumns(j).DataBodyRange.Cells(1, 1)
+            ehForm(j) = .HasFormula
+            If ehForm(j) Then fCol(j) = .FormulaR1C1
+            nf(j) = .NumberFormat
+        End With
+    Next j
+
+    ' grupos do arquivo da operação (linhas sem documento, como totais, ficam de fora)
+    ReDim gOpSum(1 To nOp): ReDim gOpN(1 To nOp): ReDim gOpSig(1 To nOp)
+    ReDim gBSum(1 To nOp): ReDim gBN(1 To nOp): ReDim gBSig(1 To nOp): ReDim gTroca(1 To nOp): ReDim gTemB(1 To nOp)
+    Dim gOp() As Long: ReDim gOp(1 To nOp)
+    Dim gKey() As String: ReDim gKey(1 To nOp)
+    For i = 1 To nOp
+        If Trim$(Txt(vOp(i, oD))) <> "" And PrimeiroDia(vOp(i, oM)) > 0 Then
+            ch = Trim$(Txt(vOp(i, oD))) & "|" & Trim$(Txt(vOp(i, oC))) & "|" & PrimeiroDia(vOp(i, oM))
+            g = IdGrupo(grp, ch, nG): gOp(i) = g: gKey(g) = ch
+            gOpSum(g) = gOpSum(g) + NumOuZero(vOp(i, oV)): gOpN(g) = gOpN(g) + 1
+            gOpSig(g) = gOpSig(g) & ";" & Format$(NumOuZero(vOp(i, oV)), "0.00") & "=" & Norm(Txt(vOp(i, oN)))
+        End If
+    Next i
+    ' as mesmas chaves no BC
+    Dim gB() As Long: ReDim gB(1 To nB)
+    For i = 1 To nB
+        ch = Trim$(Txt(vB(i, cD))) & "|" & Trim$(Txt(vB(i, cC))) & "|" & PrimeiroDia(vB(i, cM))
+        If Existe(grp, ch) Then
+            g = grp(ch): gB(i) = g: gTemB(g) = True
+            gBSum(g) = gBSum(g) + NumOuZero(vB(i, cV)): gBN(g) = gBN(g) + 1
+            x = vB(i, cN): If IsError(x) Then x = ""
+            gBSig(g) = gBSig(g) & ";" & Format$(NumOuZero(vB(i, cV)), "0.00") & "=" & Norm(Txt(x))
+        End If
+    Next i
+    ' decide por grupo
+    For g = 1 To nG
+        If Not gTemB(g) Then
+            nSemBC = nSemBC + 1
+        ElseIf Abs(gOpSum(g) - gBSum(g)) > TOL Then
+            nDifTot = nDifTot + 1
+            AddLog unidade, "C_DIRETOS", ChaveParte(gKey(g), 2), CDate(CLng(ChaveParte(gKey(g), 3))), gBN(g), gBSum(g), gOpN(g), gOpSum(g), _
+                   "Volta da operação: doc " & ChaveParte(gKey(g), 1) & " com total diferente do BC; NOME não aplicado"
+        ElseIf OrdenarSig(gOpSig(g)) = OrdenarSig(gBSig(g)) Then
+            nIgual = nIgual + 1
+        Else
+            gTroca(g) = True: nTroca = nTroca + 1
+            If gOpN(g) <> gBN(g) Then nRateio = nRateio + 1
+        End If
+    Next g
+    If nSemBC > 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, nSemBC, 0, "Volta da operação: " & nSemBC & " doc(s) do arquivo não estão na C_Diretos do BC (ignorados)"
+    If nTroca = 0 Then
+        resumo = "nada a trazer (" & nIgual & " doc(s) já iguais" & IIf(nDifTot > 0, ", " & nDifTot & " com total diferente", "") & ")"
+        Exit Function
+    End If
+
+    ' monta as linhas novas e marca as antigas
+    ReDim apagar(1 To nB)
+    For i = 1 To nB
+        If gB(i) > 0 Then
+            If gTroca(gB(i)) Then apagar(i) = True: nApagar = nApagar + 1
+        End If
+    Next i
+    ReDim saida(1 To nOp, 1 To ncol)
+    For i = 1 To nOp
+        If gOp(i) > 0 Then
+            If gTroca(gOp(i)) Then
+                nOut = nOut + 1
+                For j = 1 To ncol
+                    If mapa(j) > 0 And Not ehForm(j) Then
+                        x = vOp(i, mapa(j)): If IsError(x) Then x = Empty
+                        saida(nOut, j) = x
+                    End If
+                Next j
+                If Trim$(Txt(vOp(i, oN))) <> "" Then nNomes = nNomes + 1
+            End If
+        End If
+    Next i
+
+    ' espaço abaixo da tabela
+    Set hdrR = lo.HeaderRowRange
+    falta = nOut - nApagar
+    If falta > 0 Then
+        Set rng = hdrR.Offset(nB + 1).Resize(falta)
+        If Application.WorksheetFunction.CountA(rng) > 0 Then
+            resumo = "ERRO: há conteúdo logo abaixo da C_Diretos; nada mudou"
+            AplicarNomes = False: Exit Function
+        End If
+    End If
+    tinhaTotais = lo.ShowTotals
+    If tinhaTotais Then lo.ShowTotals = False
+    LimparFiltros ws
+    ' apaga em blocos, de baixo para cima
+    i = nB
+    Do While i >= 1
+        If apagar(i) Then
+            j = i
+            Do While j > 1
+                If Not apagar(j - 1) Then Exit Do
+                j = j - 1
+            Loop
+            If i - j + 1 >= lo.ListRows.Count Then
+                For k = i To j Step -1
+                    lo.ListRows(k).Delete
+                Next k
+            Else
+                lo.DataBodyRange.Rows(j).Resize(i - j + 1).Delete xlShiftUp
+            End If
+            i = j - 1
+        Else
+            i = i - 1
+        End If
+    Loop
+    ' inclui no fim
+    If lo.DataBodyRange Is Nothing Then
+        curN = 0
+    Else
+        curN = lo.ListRows.Count
+    End If
+    lo.Resize hdrR.Resize(curN + nOut + 1)
+    ReDim col(1 To nOut, 1 To 1)
+    For j = 1 To ncol
+        Set rng = lo.ListColumns(j).DataBodyRange.Rows(curN + 1).Resize(nOut)
+        If ehForm(j) Then
+            rng.FormulaR1C1 = fCol(j)
+        Else
+            ehTxt = False
+            For r = 1 To nOut
+                col(r, 1) = saida(r, j)
+                If VarType(col(r, 1)) = vbString Then
+                    If Len(col(r, 1)) > 0 And IsNumeric(col(r, 1)) Then ehTxt = True
+                End If
+            Next r
+            If ehTxt Then
+                rng.NumberFormat = "@"
+            ElseIf nf(j) <> "" Then
+                rng.NumberFormat = nf(j)
+            End If
+            EscreverColuna rng, col
+        End If
+    Next j
+    If tinhaTotais Then lo.ShowTotals = True
+    resumo = nTroca & " doc(s) atualizados (" & nOut & " linhas, " & nNomes & " com NOME" & IIf(nRateio > 0, ", " & nRateio & " rateados pela operação", "") & "); " & _
+             nIgual & " já iguais" & IIf(nDifTot > 0, "; " & nDifTot & " com total diferente (ver LOG)", "") & IIf(nSemBC > 0, "; " & nSemBC & " fora do BC", "")
+    AddLog unidade, "C_DIRETOS", "", Empty, nApagar, 0, nOut, 0, "Volta da operação: " & resumo
+End Function
+
+' posição de um nome de coluna numa linha de cabeçalho (1 x n), comparando sem acento/maiúscula
+Private Function IdxHdr(h As Variant, nome As String) As Long
+    Dim j As Long
+    For j = LBound(h, 2) To UBound(h, 2)
+        If Norm(Txt(h(1, j))) = Norm(nome) Then IdxHdr = j: Exit Function
+    Next j
+End Function
+
+' parte n (1 doc, 2 conta, 3 competência) da chave "doc|conta|competência"
+Private Function ChaveParte(chave As String, n As Long) As String
+    Dim a() As String
+    a = Split(chave, "|")
+    If UBound(a) >= n - 1 Then ChaveParte = a(n - 1)
+End Function
+
+' ";1.00=ana;2.00=beto" em ordem, para comparar grupos sem depender da ordem das linhas
+Private Function OrdenarSig(s As String) As String
+    Dim a() As String, i As Long, j As Long, t As String
+    If s = "" Then Exit Function
+    a = Split(Mid$(s, 2), ";")
+    For i = 1 To UBound(a)
+        t = a(i): j = i - 1
+        Do While j >= 0
+            If a(j) <= t Then Exit Do
+            a(j + 1) = a(j): j = j - 1
+        Loop
+        a(j + 1) = t
+    Next i
+    OrdenarSig = Join(a, ";")
 End Function
 
 ' marca as fórmulas do BC como pendentes e calcula: só o BC e o que depende dele
