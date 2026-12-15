@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada para o inteiro mais próximo)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -2329,6 +2329,40 @@ End Sub
 Private Sub PublicarMeses()
     DefinirParam "Mês do BC (automático)", mMes
     DefinirParam "Atualizar a partir de (automático)", mIniTxt
+    GarantirParametros
+End Sub
+
+' cria na T_PARAM as linhas de escolha que ainda não existem (nunca muda o valor de uma linha que já existe)
+Private Sub GarantirParametros()
+    CriarParamSeFaltar "Contas liberadas sem histórico", "", "UNIDADE|conta; ... entram no BC mesmo sem histórico na aba (ex.: CD SALVADOR|41102111)"
+    CriarParamSeFaltar "Preencher clientes na Principal", "SIM", "SIM = inclui na Principal os meses que faltam, com os clientes do último mês"
+    CriarParamSeFaltar "Pasta da ocupação (Power BI)", "", "exports do Power BI (1 por unidade e mês); aceita {AAAA.MM}; vazio = não preenche a OCUPAÇÃO"
+    CriarParamSeFaltar "Exportar C_DIRETOS para operação", "NÃO", "SIM = gera um arquivo da C_Diretos por BC para a operação identificar os clientes"
+    CriarParamSeFaltar "Exportar a partir de (AAAA.MM)", "", "1º mês do arquivo da operação; vazio = só o mês do BC"
+    CriarParamSeFaltar "Pasta de exportação (operação)", "", "vazio = pasta de saída\Para_operacao; aceita {AAAA.MM}"
+    CriarParamSeFaltar "Pasta de retorno da operação", "", "arquivos devolvidos pela operação (ImportarNomesOperacao); vazio = a mesma da exportação"
+End Sub
+
+Private Sub CriarParamSeFaltar(nome As String, valor As String, descricao As String)
+    Dim lo As ListObject, i As Long, cP As Long, cV As Long, cD As Long
+    Set lo = AcharTabela(ThisWorkbook, "T_PARAM")
+    If lo Is Nothing Then Exit Sub
+    cP = IdxCol(lo, "Parâmetro"): cV = IdxCol(lo, "Valor")
+    If cP = 0 Or cV = 0 Then Exit Sub
+    If Not lo.DataBodyRange Is Nothing Then
+        For i = 1 To lo.ListRows.Count
+            If Norm(CStr(lo.DataBodyRange.Cells(i, cP).Value)) = Norm(nome) Then Exit Sub
+        Next i
+    End If
+    For i = 1 To lo.ListColumns.Count                  ' 1ª coluna que não é Parâmetro nem Valor = descrição
+        If i <> cP And i <> cV Then cD = i: Exit For
+    Next i
+    With lo.ListRows.Add
+        .Range.Cells(1, cP).Value = nome
+        .Range.Cells(1, cV).NumberFormat = "@"
+        .Range.Cells(1, cV).Value = valor
+        If cD > 0 Then .Range.Cells(1, cD).Value = descricao
+    End With
 End Sub
 
 ' caminho relativo (sem C:\ nem \\servidor) = relativo à pasta deste arquivo; aceita ..\
