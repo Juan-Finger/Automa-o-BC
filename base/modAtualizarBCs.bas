@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v9 (v8: desempenho; v9: PECLD na T_PCLD a partir dos relatórios CPC48)
+' Atualizar BCs - v10 (v8: desempenho; v9: PECLD; v10: contas liberadas sem histórico por unidade)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -35,6 +35,7 @@ Private mIniTxt As String             ' o mesmo em AAAA.MM, para mensagens
 Private mFontes As Collection         ' links externos abertos (ficam abertos até o fim da rodada)
 Private mTempoBase As String          ' tempo de cada consulta da Base
 Private mPCLD As ListObject           ' consulta PECLD da Base (opcional)
+Private mLiberadas As String          ' ";unidade|conta;" que entram mesmo nunca usadas no BC
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -107,6 +108,7 @@ Public Sub AtualizarBCs()
     contasOR = ContasDoDestino("OUTRAS RECEITAS")
     contasCD = ContasDoDestino("C_DIRETOS")
     contasROL = ContasDoDestino("ROL")
+    mLiberadas = LerLiberadas()
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
     AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo das consultas (s): " & mTempoBase
@@ -478,7 +480,7 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     For i = 1 To nCand
         conta = ContaDaLinha(vS, idxS(i), sIdx)
         mk = conta & "|" & ChaveComp(vS(idxS(i), sIdx(P_COMP)))
-        If Not Existe(usadas, conta) And rotulo <> "ROL" Then     ' na ROL conta nova de receita entra
+        If Not Existe(usadas, conta) And rotulo <> "ROL" And Not ContaLiberada(unidade, conta) Then   ' na ROL conta nova de receita entra
             Somar nunca, chNunca, conta, NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
         ElseIf clsS(i) = -1 And Existe(mesesBC, mk) Then
             Somar fechPl, chFech, mk, NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
@@ -1461,6 +1463,28 @@ Private Function DecodificarUrl(ByVal s As String) As String
         End If
     Loop
     DecodificarUrl = r
+End Function
+
+' PARAMETROS > "Contas liberadas sem histórico": UNIDADE|conta separados por ; (ex.: CD SALVADOR|41102111; CD CURITIBA|41102111)
+' a conta entra no BC da unidade mesmo que nunca tenha aparecido na tabela dele
+Private Function LerLiberadas() As String
+    Dim itens() As String, i As Long, p As Long, u As String, c As String, s As String
+    s = Replace(Replace(ParamValor("Contas liberadas sem histórico"), vbLf, ";"), vbCr, ";")
+    If Trim$(s) = "" Then Exit Function
+    itens = Split(s, ";")
+    LerLiberadas = ";"
+    For i = LBound(itens) To UBound(itens)
+        p = InStr(itens(i), "|")
+        If p > 0 Then
+            u = Norm(Left$(itens(i), p - 1)): c = Trim$(Mid$(itens(i), p + 1))
+            If u <> "" And c <> "" Then LerLiberadas = LerLiberadas & u & "|" & c & ";"
+        End If
+    Next i
+End Function
+
+Private Function ContaLiberada(unidade As String, conta As String) As Boolean
+    If mLiberadas = "" Then Exit Function
+    ContaLiberada = InStr(mLiberadas, ";" & Norm(unidade) & "|" & conta & ";") > 0
 End Function
 
 Private Function ParamValor(nome As String) As String
