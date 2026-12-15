@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v10 (v8: desempenho; v9: PECLD; v10: contas liberadas sem histórico por unidade)
+' Atualizar BCs - v11 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS para a operação)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -36,6 +36,8 @@ Private mFontes As Collection         ' links externos abertos (ficam abertos at
 Private mTempoBase As String          ' tempo de cada consulta da Base
 Private mPCLD As ListObject           ' consulta PECLD da Base (opcional)
 Private mLiberadas As String          ' ";unidade|conta;" que entram mesmo nunca usadas no BC
+Private mExportar As Boolean          ' exportar a C_Diretos de cada BC para a operação (identificar clientes)
+Private mExpIni As Long, mExpIniTxt As String, mPastaExp As String
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -87,7 +89,10 @@ Public Sub AtualizarBCs()
     If nSel = 0 Then MsgBox "Nenhum BC com Atualizar = SIM na aba BCS.", vbExclamation: Exit Sub
 
     DefinirLimiteComp
+    mExportar = False                         ' lido de novo do parâmetro a cada rodada
+    If Not DefinirExportacao() Then Exit Sub
     If MsgBox("Atualizar " & nSel & " BC(s) com os dados deste arquivo?" & vbLf & vbLf & _
+              IIf(mExportar, "Exporta a C_DIRETOS de " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & " para a operação em:" & vbLf & mPastaExp & vbLf & vbLf, "") & _
               "Modo: " & mModo & IIf(mModo = "CÓPIA", " (os BCs originais não são alterados)", " (backup antes de salvar por cima)") & vbLf & _
               IIf(mPastaBCs <> "", "BCs do mês " & mMes & IIf(mMesAuto, " (pasta mais recente)", "") & ":" & vbLf & mPastaBCs & vbLf, "") & _
               IIf(mIniTxt <> "", "Meses que podem mudar: " & IIf(mIniTxt = mMes, "só " & mMes, "de " & mIniTxt & " a " & mMes) & " (anteriores ficam como estão)" & vbLf, "") & _
@@ -315,6 +320,10 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     Next pc
     Application.Calculate                    ' fórmulas que leem as dinâmicas
     Marcar tempos, "dinâmicas", t
+    If mExportar Then
+        resumo = resumo & ExportarCDiretosDoBC(wb, unidade)
+        Marcar tempos, "exportar operação", t
+    End If
     Set errDepois = ContarErros(wb)
     avisoErros = CompararErros(errAntes, errDepois)
 
@@ -1057,6 +1066,194 @@ Private Function ContarErros(wb As Workbook) As Collection
         End If
     Next ws
     Set ContarErros = c
+End Function
+
+'------------------------------------------------------------------------------------------
+' Exporta a C_Diretos de cada BC marcado (Atualizar = SIM) SEM atualizar nada: abre o BC só leitura.
+' Use quando os BCs já estão atualizados (modo ORIGINAL ou atualizados à mão). No modo CÓPIA,
+' prefira "Exportar C_DIRETOS para operação" = SIM na AtualizarBCs: ela exporta do _ATUALIZADO_.
+Public Sub ExportarCDiretos()
+    Dim loBCS As ListObject, i As Long, unidade As String, caminho As String, wb As Workbook, jaAberto As Boolean
+    Dim cU As Long, cArq As Long, cAtu As Long, msg As String, calcAnt As XlCalculation, n As Long
+
+    If Not PrepararPastaBase() Then Exit Sub
+    mNLog = -1                                ' sem LOG nesta rotina (só exporta)
+    Set loBCS = AcharTabela(ThisWorkbook, "T_BCS")
+    If loBCS Is Nothing Then MsgBox "Não achei a tabela T_BCS (aba BCS).", vbCritical: Exit Sub
+    If loBCS.DataBodyRange Is Nothing Then MsgBox "A tabela T_BCS está vazia.", vbExclamation: Exit Sub
+    mPastaBCs = ResolverPastaBCs()
+    mPastaSaida = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de saída (cópias e backups)"))))
+    If mPastaSaida = "" Then mPastaSaida = ThisWorkbook.Path & "\BCs_atualizados"
+    If Right$(mPastaSaida, 1) <> "\" Then mPastaSaida = mPastaSaida & "\"
+    DefinirLimiteComp
+    mExportar = True
+    If Not DefinirExportacao() Then Exit Sub
+    If MsgBox("Exportar a C_DIRETOS de " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & _
+              " dos BCs com Atualizar = SIM (os BCs são abertos só leitura)?" & vbLf & vbLf & "Destino: " & mPastaExp, _
+              vbOKCancel + vbQuestion, "Exportar C_DIRETOS") <> vbOK Then Exit Sub
+
+    cU = IdxCol(loBCS, "Unidade BC"): cArq = IdxCol(loBCS, "Arquivo do BC"): cAtu = IdxCol(loBCS, "Atualizar")
+    calcAnt = Application.Calculation
+    Application.ScreenUpdating = False: Application.EnableEvents = False: Application.DisplayAlerts = False
+    Application.Calculation = xlCalculationManual       ' sem os links abertos o recálculo daria #VALOR!
+    On Error GoTo Falhou
+    For i = 1 To loBCS.ListRows.Count
+        If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then
+            unidade = Trim$(Txt(loBCS.DataBodyRange.Cells(i, cU).Value))
+            caminho = ResolverArquivo(MontarCaminho(Txt(loBCS.DataBodyRange.Cells(i, cArq).Value)))
+            Application.StatusBar = "Exportando " & unidade & "..."
+            If caminho = "" Or Dir$(caminho) = "" Then
+                msg = msg & unidade & ": arquivo do BC não encontrado" & vbLf
+            Else
+                Set wb = ArquivoAberto(caminho): jaAberto = Not wb Is Nothing
+                If Not jaAberto Then Set wb = Workbooks.Open(Filename:=caminho, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
+                msg = msg & unidade & ": " & ExportarCDiretosDoBC(wb, unidade) & vbLf
+                If Not jaAberto Then wb.Close SaveChanges:=False
+                Set wb = Nothing: n = n + 1
+            End If
+        End If
+    Next i
+Fim:
+    On Error Resume Next
+    Application.Calculation = calcAnt
+    Application.ScreenUpdating = True: Application.EnableEvents = True: Application.DisplayAlerts = True
+    Application.StatusBar = False
+    On Error GoTo 0
+    MsgBox IIf(msg = "", "Nenhum BC com Atualizar = SIM.", msg & vbLf & "Arquivos em: " & mPastaExp), vbInformation, "Exportar C_DIRETOS"
+    Exit Sub
+Falhou:
+    msg = msg & unidade & ": ERRO " & Err.Description & vbLf
+    If Not wb Is Nothing And Not jaAberto Then wb.Close SaveChanges:=False
+    Resume Fim
+End Sub
+
+' parâmetros da exportação para a operação (PARAMETROS):
+'   "Exportar C_DIRETOS para operação" = SIM  -> a AtualizarBCs também exporta (a ExportarCDiretos sempre exporta)
+'   "Exportar a partir de (AAAA.MM)"          -> vazio = só o mês do BC; ex.: 2026.10 = outubro até o mês do BC
+'   "Pasta de exportação (operação)"          -> vazio = <pasta de saída>\Para_operacao; aceita {AAAA.MM}
+Private Function DefinirExportacao() As Boolean
+    Dim ini As String
+    If Not mExportar Then mExportar = (UCase$(Trim$(ParamValor("Exportar C_DIRETOS para operação"))) = "SIM")
+    DefinirExportacao = True
+    If Not mExportar Then Exit Function
+    ini = NormMes(ParamValor("Exportar a partir de (AAAA.MM)"))
+    If ini = "" Then ini = mMes
+    If Len(ini) <> 7 Or mLimComp = 0 Then
+        MsgBox "Não consegui definir o mês do BC para exportar (confira 'Mês dos BCs' e 'Exportar a partir de').", vbCritical
+        DefinirExportacao = False: Exit Function
+    End If
+    mExpIni = CLng(DateSerial(CInt(Left$(ini, 4)), CInt(Right$(ini, 2)), 1)): mExpIniTxt = ini
+    If mExpIni >= mLimComp Then
+        MsgBox "'Exportar a partir de' (" & ini & ") é depois do mês do BC (" & mMes & ").", vbCritical
+        DefinirExportacao = False: Exit Function
+    End If
+    mPastaExp = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de exportação (operação)"))))
+    If mPastaExp = "" Then mPastaExp = mPastaSaida & "Para_operacao"
+    If Right$(mPastaExp, 1) <> "\" Then mPastaExp = mPastaExp & "\"
+    If Not CriarPasta(mPastaExp) Then
+        MsgBox "Não consegui criar a pasta de exportação:" & vbLf & mPastaExp, vbCritical
+        DefinirExportacao = False
+    End If
+End Function
+
+' grava "<UNIDADE> - C_DIRETOS <AAAA.MM>[ a <AAAA.MM>].xlsx" só com valores das linhas da C_Diretos do BC
+' nos meses pedidos; NOME (cliente) em branco fica amarelo para a operação preencher; totais por mês no fim
+Private Function ExportarCDiretosDoBC(wb As Workbook, unidade As String) As String
+    Dim lo As ListObject, nb As Workbook, ws As Worksheet, v As Variant, saida() As Variant, col() As Variant
+    Dim n As Long, ncol As Long, i As Long, j As Long, k As Long, cComp As Long, cVal As Long, jNome As Long
+    Dim m As Long, r As Long, nVazio As Long, arq As String, rng As Range, ehTxt As Boolean, x As Variant
+    Dim lt As ListObject, letraV As String, letraC As String
+
+    On Error GoTo FalhouExp                  ' erro aqui não derruba a atualização do BC
+    Set lo = AcharTabela(wb, "C_Diretos")
+    If lo Is Nothing Then ExportarCDiretosDoBC = "exportação: BC sem tabela C_Diretos. ": Exit Function
+    cComp = IdxCol(lo, "Competência"): cVal = IdxCol(lo, "Valor")
+    jNome = IdxCol(lo, "NOME"): If jNome = 0 Then jNome = IdxCol(lo, "NOME CLIENTE")
+    If cComp * cVal = 0 Then ExportarCDiretosDoBC = "exportação: C_Diretos sem Competência/Valor. ": Exit Function
+    ncol = lo.ListColumns.Count
+    If Not lo.DataBodyRange Is Nothing Then
+        v = lo.DataBodyRange.Value
+        ReDim saida(1 To lo.ListRows.Count, 1 To ncol)
+        For i = 1 To lo.ListRows.Count
+            m = PrimeiroDia(v(i, cComp))
+            If m >= mExpIni And m < mLimComp Then
+                n = n + 1
+                For j = 1 To ncol
+                    x = v(i, j)
+                    If IsError(x) Then x = Empty      ' #N/D do CLIENTE com NOME em branco vira vazio
+                    saida(n, j) = x
+                Next j
+                If jNome > 0 Then
+                    If Trim$(Txt(saida(n, jNome))) = "" Then nVazio = nVazio + 1
+                End If
+            End If
+        Next i
+    End If
+
+    Set nb = Workbooks.Add(xlWBATWorksheet)
+    Set ws = nb.Worksheets(1)
+    ws.Name = "C_DIRETOS"
+    ws.Range("A1").Resize(1, ncol).Value = lo.HeaderRowRange.Value
+    If n > 0 Then
+        ReDim col(1 To n, 1 To 1)
+        For j = 1 To ncol
+            ehTxt = False
+            For r = 1 To n
+                col(r, 1) = saida(r, j)
+                If VarType(col(r, 1)) = vbString Then
+                    If Len(col(r, 1)) > 0 And IsNumeric(col(r, 1)) Then ehTxt = True
+                End If
+            Next r
+            Set rng = ws.Cells(2, j).Resize(n)
+            If ehTxt Then
+                rng.NumberFormat = "@"
+            Else
+                rng.NumberFormat = lo.ListColumns(j).DataBodyRange.Cells(1, 1).NumberFormat
+            End If
+            rng.Value = col
+        Next j
+        Set lt = ws.ListObjects.Add(xlSrcRange, ws.Range("A1").Resize(n + 1, ncol), , xlYes)
+        lt.Name = "C_DIRETOS_OPERACAO"
+        lt.TableStyle = "TableStyleLight9"
+        If jNome > 0 Then
+            ' NOME em branco: amarelo (some quando a operação preencher)
+            With lt.ListColumns(jNome).DataBodyRange.FormatConditions.Add(Type:=xlBlanksCondition)
+                .Interior.Color = RGB(255, 235, 156)
+            End With
+            lt.HeaderRowRange.Cells(1, jNome).Interior.Color = RGB(255, 192, 0)
+        End If
+        ' totais por mês (fórmulas) abaixo da tabela
+        letraV = Split(ws.Cells(1, cVal).Address(True, False), "$")(0)
+        letraC = Split(ws.Cells(1, cComp).Address(True, False), "$")(0)
+        r = n + 3: m = mExpIni
+        Do While m < mLimComp
+            ws.Cells(r, IIf(cVal > 1, cVal - 1, cVal + 1)).Value = "Total " & Format$(CDate(m), "yyyy.mm")
+            ws.Cells(r, cVal).Formula = "=SUMIFS(" & letraV & "2:" & letraV & n + 1 & "," & letraC & "2:" & letraC & n + 1 & ",DATE(" & Year(m) & "," & Month(m) & ",1))"
+            ws.Cells(r, cVal).NumberFormat = "#,##0.00;[Red]-#,##0.00"
+            ws.Cells(r, cVal).Font.Bold = True
+            r = r + 1: m = CLng(DateSerial(Year(m), Month(m) + 1, 1))
+        Loop
+        ws.Cells(r, IIf(cVal > 1, cVal - 1, cVal + 1)).Value = "Total geral"
+        ws.Cells(r, cVal).Formula = "=SUM(" & letraV & "2:" & letraV & n + 1 & ")"
+        ws.Cells(r, cVal).NumberFormat = "#,##0.00;[Red]-#,##0.00"
+        ws.Cells(r, cVal).Font.Bold = True
+        ws.Range("A1").Resize(n + 1, ncol).Columns.AutoFit
+    Else
+        ws.Range("A2").Value = "Sem lançamentos na C_Diretos do BC entre " & mExpIniTxt & " e " & mMes & "."
+    End If
+    ws.Cells.Font.Name = "Arial"
+    arq = mPastaExp & unidade & " - C_DIRETOS " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & ".xlsx"
+    If Dir$(arq) <> "" Then Kill arq
+    nb.SaveAs Filename:=arq, FileFormat:=51        ' 51 = xlsx
+    nb.Close SaveChanges:=False
+    ExportarCDiretosDoBC = "exportados " & n & " lançamentos para a operação" & IIf(nVazio > 0, " (" & nVazio & " com NOME em branco)", "") & ". "
+    If mNLog >= 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, n, 0, "Exportado para a operação: " & arq
+    Exit Function
+FalhouExp:
+    ExportarCDiretosDoBC = "exportação para a operação FALHOU: " & Err.Description & ". "
+    If mNLog >= 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "ERRO na exportação para a operação: " & Err.Description
+    On Error Resume Next
+    If Not nb Is Nothing Then nb.Close SaveChanges:=False
 End Function
 
 ' marca as fórmulas do BC como pendentes e calcula: só o BC e o que depende dele
