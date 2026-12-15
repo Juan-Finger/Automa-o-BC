@@ -1,9 +1,9 @@
-// Botão "Baixar Plano BC" v3.5 (+ Comissões 41102115 e Frete intercompany 41102123, IDs 475/483 A CONFIRMAR: se estiverem errados o botão avisa e não salva; pasta guardada que sumiu/mudou: pede a pasta de novo; + ROL: linha Receita Líquida, C=343; painel de andamento; espera o Plano trocar a consulta e tenta até 4 vezes) – IDs fixos + grava os arquivos numa PASTA escolhida por você.
+// Botão "Baixar Plano BC" v3.5 (+ Comissões 41102115 e Frete intercompany 41102123, IDs 475/736 confirmados; pasta guardada que sumiu/mudou: pede a pasta de novo; + ROL: linha Receita Líquida, C=343; painel de andamento; espera o Plano trocar a consulta e tenta até 4 vezes) – IDs fixos + grava os arquivos numa PASTA escolhida por você.
 // 1º uso: o Chrome pede para escolher a pasta e permitir edição. Depois ele lembra (a pasta fica guardada neste navegador).
 // Trocar a pasta: no console do Plano rode  indexedDB.deleteDatabase('bcPlanoBC')  e clique no botão de novo.
 // Sem pasta (cancelou ou navegador sem suporte): salva na Downloads, como antes.
 {
-const IDS = {'41102106': 466, '41102108': 468, '41102109': 469, '41102111': 471, '41102115': 475, '41102123': 483, '42101201': 607, 'ROL': 343};
+const IDS = {'41102106': 466, '41102108': 468, '41102109': 469, '41102111': 471, '41102115': 475, '41102123': 736, '42101201': 607, 'ROL': 343};
 const CONTAS = [['41102106', 'Mão de obra de terceiros'], ['41102108', 'Peação / armazenagem'],
                 ['41102109', 'Etiquetagem'], ['41102111', 'Combustível'], ['41102115', 'Comissões'], ['41102123', 'Frete intercompany'], ['42101201', 'Outras receitas de locação'], ['ROL', 'Receita líquida (várias contas 3...)']];
 const PLAN = 31;
