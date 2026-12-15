@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -12,7 +12,8 @@ Private Const TOL As Double = 0.05
 '   NOVO: linhas do Plano entram no fim da tabela (NOME em branco para preencher)
 '   DIFERENTE: linhas do BC saem e entram as do Plano (NOME devolvido quando dá)
 '   REMOVIDO: doc que não está mais no Plano sai do BC
-' Linhas de outras contas, abas, fórmulas, tabelas dinâmicas e Principal não são tocadas.
+' Linhas de outras contas, abas, fórmulas e tabelas dinâmicas não são tocadas.
+' Principal (v13): só inclui os meses que faltam, copiando as linhas de clientes do último mês.
 '
 ' Modo CÓPIA (padrão): o BC original não é alterado; grava <nome>_ATUALIZADO_<data>.xlsx
 ' na pasta de saída. Modo ORIGINAL: copia o BC para a pasta de saída (backup) e salva por cima.
@@ -38,6 +39,7 @@ Private mPCLD As ListObject           ' consulta PECLD da Base (opcional)
 Private mLiberadas As String          ' ";unidade|conta;" que entram mesmo nunca usadas no BC
 Private mExportar As Boolean          ' exportar a C_Diretos de cada BC para a operação (identificar clientes)
 Private mExpIni As Long, mExpIniTxt As String, mPastaExp As String
+Private mPrincipal As Boolean         ' incluir na Principal (RESULT_novo) os meses que faltam
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -114,6 +116,7 @@ Public Sub AtualizarBCs()
     contasCD = ContasDoDestino("C_DIRETOS")
     contasROL = ContasDoDestino("ROL")
     mLiberadas = LerLiberadas()
+    mPrincipal = (Left$(UCase$(Trim$(ParamValor("Preencher clientes na Principal"))), 1) <> "N")    ' vazio ou SIM = preenche
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
     AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo das consultas (s): " & mTempoBase
@@ -302,6 +305,9 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     End If
     If Not mPCLD Is Nothing Then
         If Not ProcessarPECLD(wb, mPCLD, unidade, resumo) Then ok3 = False
+    End If
+    If mPrincipal Then
+        If Not ProcessarPrincipal(wb, unidade, resumo) Then ok3 = False
     End If
 
     Marcar tempos, "tabelas", t
@@ -710,6 +716,95 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     End If
     resumo = resumo & ". "
     ProcessarTabela = True
+End Function
+
+'------------------------------------------------------------------------------------------
+' PRINCIPAL (tabela RESULT_novo): para cada mês depois do último que já está na tabela, até o
+' mês do BC, inclui as mesmas linhas do último mês (todos os clientes, MULTILOG e OCIOSIDADE),
+' copiando CLIENTE, CNPJ AGENTE, fórmulas e formatos; só a COMPETENCIA muda.
+' Mês que já tem linhas não é mexido (rodar de novo não duplica).
+Private Function ProcessarPrincipal(wb As Workbook, unidade As String, ByRef resumo As String) As Boolean
+    Dim lo As ListObject, ws As Worksheet, cComp As Long, cCli As Long, n As Long, i As Long, j As Long, k As Long
+    Dim vComp As Variant, vCli As Variant, ult As Long, mes As Long, nMes As Long, idx() As Long, nIdx As Long
+    Dim hdrR As Range, rng As Range, tinhaTotais As Boolean, meses As String, emBloco As Boolean
+
+    ProcessarPrincipal = True
+    If mLimComp = 0 Then Exit Function
+    Set lo = AcharTabela(wb, "RESULT_novo")
+    If lo Is Nothing Then
+        AddLog unidade, "PRINCIPAL", "", Empty, 0, 0, 0, 0, "Principal: tabela RESULT_novo não encontrada (clientes não incluídos)"
+        Exit Function
+    End If
+    cComp = IdxCol(lo, "COMPETENCIA"): cCli = IdxCol(lo, "CLIENTE")
+    If cComp = 0 Or cCli = 0 Then
+        AddLog unidade, "PRINCIPAL", "", Empty, 0, 0, 0, 0, "Principal: colunas COMPETENCIA / CLIENTE não encontradas na RESULT_novo"
+        Exit Function
+    End If
+    If lo.DataBodyRange Is Nothing Then Exit Function
+    Set ws = lo.Parent
+    n = lo.ListRows.Count
+    If n = 1 Then
+        ReDim vComp(1 To 1, 1 To 1): vComp(1, 1) = lo.DataBodyRange.Cells(1, cComp).Value
+        ReDim vCli(1 To 1, 1 To 1): vCli(1, 1) = lo.DataBodyRange.Cells(1, cCli).Value
+    Else
+        vComp = lo.ListColumns(cComp).DataBodyRange.Value
+        vCli = lo.ListColumns(cCli).DataBodyRange.Value
+    End If
+    ' último mês da tabela e as linhas dele
+    For i = 1 To n
+        If Not IsError(vComp(i, 1)) Then
+            If PrimeiroDia(vComp(i, 1)) > ult Then ult = PrimeiroDia(vComp(i, 1))
+        End If
+    Next i
+    If ult = 0 Then Exit Function
+    ReDim idx(1 To n)
+    For i = 1 To n
+        If Not IsError(vComp(i, 1)) And Not IsError(vCli(i, 1)) Then
+            If PrimeiroDia(vComp(i, 1)) = ult And Trim$(Txt(vCli(i, 1))) <> "" Then nIdx = nIdx + 1: idx(nIdx) = i
+        End If
+    Next i
+    If nIdx = 0 Then Exit Function
+    ' meses que faltam (até o mês do BC)
+    mes = CLng(DateSerial(Year(ult), Month(ult) + 1, 1))
+    Do While mes < mLimComp
+        nMes = nMes + 1
+        meses = meses & IIf(meses = "", "", ", ") & Format$(CDate(mes), "mm/yyyy")
+        mes = CLng(DateSerial(Year(mes), Month(mes) + 1, 1))
+    Loop
+    If nMes = 0 Then Exit Function
+
+    Set hdrR = lo.HeaderRowRange
+    tinhaTotais = lo.ShowTotals
+    If tinhaTotais Then lo.ShowTotals = False
+    If Application.WorksheetFunction.CountA(hdrR.Offset(n + 1).Resize(nIdx * nMes)) > 0 Then
+        If tinhaTotais Then lo.ShowTotals = True
+        resumo = resumo & "Principal: ERRO, há conteúdo logo abaixo da RESULT_novo; clientes de " & meses & " não incluídos. "
+        AddLog unidade, "PRINCIPAL", "", Empty, 0, 0, 0, 0, "Principal: há conteúdo logo abaixo da RESULT_novo; nada incluído"
+        ProcessarPrincipal = False
+        Exit Function
+    End If
+    LimparFiltros ws
+    lo.Resize hdrR.Resize(n + nIdx * nMes + 1)
+    emBloco = (idx(nIdx) - idx(1) + 1 = nIdx)          ' linhas do último mês juntas: copia de uma vez
+    k = n
+    mes = CLng(DateSerial(Year(ult), Month(ult) + 1, 1))
+    For j = 1 To nMes
+        If emBloco Then
+            lo.DataBodyRange.Rows(idx(1)).Resize(nIdx).Copy Destination:=lo.DataBodyRange.Rows(k + 1).Resize(nIdx)
+        Else
+            For i = 1 To nIdx
+                lo.DataBodyRange.Rows(idx(i)).Copy Destination:=lo.DataBodyRange.Rows(k + i)
+            Next i
+        End If
+        Set rng = lo.ListColumns(cComp).DataBodyRange.Rows(k + 1).Resize(nIdx)
+        rng.Value = CDate(mes)
+        AddLog unidade, "PRINCIPAL", "", CDate(mes), 0, 0, nIdx, 0, _
+               "Principal: " & nIdx & " linha(s) de cliente copiadas de " & Format$(CDate(ult), "mm/yyyy")
+        k = k + nIdx
+        mes = CLng(DateSerial(Year(mes), Month(mes) + 1, 1))
+    Next j
+    If tinhaTotais Then lo.ShowTotals = True
+    resumo = resumo & "Principal: " & nIdx & " cliente(s) de " & Format$(CDate(ult), "mm/yyyy") & " copiados para " & meses & ". "
 End Function
 
 '------------------------------------------------------------------------------------------
