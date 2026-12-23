@@ -1127,9 +1127,27 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
     Dim ehUni() As Boolean, origem As String, semEst As String, bcN As Long, bcT As Double
 
     ProcessarPECLD = True
-    Set lo = AcharTabela(wb, "T_PCLD")
-    If lo Is Nothing Then Exit Function                   ' BC sem aba PECLD (Barueri, Salvador): nada a fazer
     If src.DataBodyRange Is Nothing Then Exit Function
+    Set lo = AcharTabela(wb, "T_PCLD")
+    If lo Is Nothing Then
+        ' sem a tabela: só é problema se a unidade tem linhas na consulta PECLD (está na T_PECLD_UNID)
+        sU = IdxCol(src, "Unidade BC")
+        If sU > 0 Then
+            vS = src.ListColumns(sU).DataBodyRange.Value
+            If Not IsArray(vS) Then i = IIf(Norm(Txt(vS)) = Norm(unidade), 1, 0) Else i = 0
+            If IsArray(vS) Then
+                For r = 1 To UBound(vS, 1)
+                    If Norm(Txt(vS(r, 1))) = Norm(unidade) Then i = 1: Exit For
+                Next r
+            End If
+            If i > 0 Then
+                resumo = resumo & "PECLD: BC SEM A TABELA T_PCLD (a aba PECLD precisa ser uma tabela com esse nome); nada mudou. "
+                AddLog unidade, "PECLD", "", Empty, 0, 0, 0, 0, "ERRO: a unidade tem linhas na consulta PECLD mas o BC não tem a tabela T_PCLD. Na aba PECLD: selecione o cabeçalho e os dados, Ctrl+T, e dê o nome T_PCLD"
+                ProcessarPECLD = False
+            End If
+        End If
+        Exit Function
+    End If
     If mIniComp = 0 Or mLimComp = 0 Then Exit Function
     Set ws = lo.Parent
     ncol = lo.ListColumns.Count
@@ -1160,6 +1178,7 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
             End With
         End If
     Next j
+    FormulasPadrao wb, lo, mapa, ehForm, fCol, cP, cM, cV, unidade
     vS = src.DataBodyRange.Value
     nS = src.ListRows.Count
     ReDim ehUni(1 To nS)
@@ -1471,6 +1490,38 @@ Proximo:
 Fim:
     AddLog unidade, "PECLD", "CONFERÊNCIA", Empty, 0, 0, 0, 0, "Conferência do PECLD não terminou: " & Err.Description
 End Function
+
+' Colunas da T_PCLD sem fórmula na 1ª linha (aba colada como valores, ex.: Barueri) e que não vêm da
+' consulta: as linhas NOVAS recebem a fórmula padrão dos outros BCs. As linhas que já existem não mudam.
+'   .ID/CHAVE = .Período & .Cliente | Valor/.Valor = -Valor x Percent na Provisão, + no Estorno
+'   .Cliente  = OFICIAL da NOMES_SAP pelo Nome Cliente ("??" se não achar) | 1ª coluna (0 e 1/ok) = 1 se a CHAVE não está na Principal
+Private Sub FormulasPadrao(wb As Workbook, lo As ListObject, mapa() As Long, ehForm() As Boolean, fCol() As String, _
+                           cP As Long, cM As Long, cV As Long, unidade As String)
+    Dim j As Long, c0 As Long, cId As Long, cVal As Long, cCli As Long, cNome As Long, f As String, feitas As String
+    c0 = lo.Range.Column - 1                                ' coluna da planilha = c0 + índice na tabela
+    cId = IdxCol(lo, ".ID"): If cId = 0 Then cId = IdxCol(lo, "CHAVE")
+    cVal = IdxCol(lo, ".Valor"): If cVal = 0 Then cVal = IdxCol(lo, "Valor")
+    cCli = IdxCol(lo, ".Cliente"): cNome = IdxCol(lo, "Nome Cliente")
+    For j = 1 To lo.ListColumns.Count
+        If Not ehForm(j) And mapa(j) = 0 Then
+            f = ""
+            If j = cId And cCli > 0 Then
+                f = "=RC" & (c0 + cP) & "&RC" & (c0 + cCli)
+            ElseIf j = cVal And cV > 0 Then
+                f = "=IF(LEFT(RC" & (c0 + cM) & ",1)=""P"",-RC" & (c0 + cV) & ",RC" & (c0 + cV) & ")"
+            ElseIf j = cCli And cNome > 0 Then
+                If Not AcharTabela(wb, "NOMES_SAP") Is Nothing Then f = "=IFERROR(VLOOKUP(RC" & (c0 + cNome) & ",NOMES_SAP,3,0),""??"")"
+            ElseIf j = 1 And cId > 1 Then
+                If Not AcharTabela(wb, "RESULT_novo") Is Nothing Then f = "=IF(ISERROR(VLOOKUP(RC" & (c0 + cId) & ",RESULT_novo[CHAVE],1,0)),1,0)"
+            End If
+            If f <> "" Then
+                ehForm(j) = True: fCol(j) = f
+                feitas = feitas & IIf(feitas = "", "", ", ") & lo.ListColumns(j).Name
+            End If
+        End If
+    Next j
+    If feitas <> "" Then AddLog unidade, "PECLD", "", Empty, 0, 0, 0, 0, "A T_PCLD não tinha fórmula na 1ª linha em " & feitas & ": as linhas novas receberam a fórmula padrão"
+End Sub
 
 ' 1º dia do mês de uma data (Long); 0 se não for data
 Private Function PrimeiroDia(v As Variant) As Long
