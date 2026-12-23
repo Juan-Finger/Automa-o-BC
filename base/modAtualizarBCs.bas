@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -50,7 +50,7 @@ Public Sub AtualizarBCs()
     Dim contasOR As String, contasCD As String, contasROL As String
     Dim i As Long, nSel As Long, unidade As String, caminho As String, status As String
     Dim cU As Long, cArq As Long, cAtu As Long, cStatus As Long, cData As Long
-    Dim calcAnt As XlCalculation, calcSalvarAnt As Boolean, t0 As Single
+    Dim calcAnt As XlCalculation, calcSalvarAnt As Boolean, t0 As Single, t1 As Single, tCons As Single, tEsp As Single, tBCs As Single
 
     mNomes = Split("|" & COLS_PLANO, "|")
     mAgora = Now
@@ -114,11 +114,14 @@ Public Sub AtualizarBCs()
     PublicarMeses
     t0 = Timer
     If Not AtualizarConsultas() Then Exit Sub
+    tCons = Timer - t0
     If ContarLinhas("EXCECOES") > 0 Then
+        t1 = Timer
         If MsgBox("A aba EXCECOES tem " & ContarLinhas("EXCECOES") & " linha(s) (unidade sem de-para ou conta fora da lista)." & vbLf & _
                   "Essas linhas NÃO vão para os BCs. Continuar mesmo assim?", vbYesNo + vbExclamation) <> vbYes Then
             Application.StatusBar = False: Exit Sub
         End If
+        tEsp = Timer - t1                         ' tempo parado na pergunta: não conta como processamento
     End If
 
     contasOR = ContasDoDestino("OUTRAS RECEITAS")
@@ -138,10 +141,16 @@ Public Sub AtualizarBCs()
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     Application.DisplayAlerts = False
-    Application.StatusBar = "Lendo os arquivos de ocupação do Power BI..."
-    LerOcupacao
+    Set mOcup = Nothing
+    If AbaLigada("OCUPAÇÃO") Then                ' só lê os exports do Power BI se a aba OCUPAÇÃO vai ser mexida
+        Application.StatusBar = "Lendo os arquivos de ocupação do Power BI..."
+        t1 = Timer
+        LerOcupacao
+        AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo da leitura da ocupação do Power BI (s): " & Format$(Timer - t1, "0")
+    End If
     On Error GoTo Falhou
 
+    t1 = Timer
     For i = 1 To loBCS.ListRows.Count
         If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then
             unidade = Trim$(Txt(loBCS.DataBodyRange.Cells(i, cU).Value))
@@ -152,6 +161,9 @@ Public Sub AtualizarBCs()
             loBCS.DataBodyRange.Cells(i, cData).Value = mAgora
         End If
     Next i
+    tBCs = Timer - t1
+    AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo total (s): consultas da Base " & Format$(tCons, "0") & " | BCs " & Format$(tBCs, "0") & _
+           " | parado na pergunta da EXCECOES " & Format$(tEsp, "0") & " | rodada inteira " & Format$(Timer - t0, "0")
 
 Limpeza:
     On Error Resume Next
@@ -165,7 +177,7 @@ Limpeza:
     GravarLog
     On Error GoTo 0
     ThisWorkbook.Worksheets("BCS").Activate
-    MsgBox "Pronto em " & Format$((Timer - t0) / 60, "0.0") & " min. Veja a coluna Status na aba BCS e o detalhe por conta e mês na aba LOG_BC." & vbLf & _
+    MsgBox "Pronto em " & Format$((Timer - t0) / 60, "0.0") & " min" & IIf(tEsp > 5, " (" & Format$(tEsp / 60, "0.0") & " min parado na pergunta da EXCECOES)", "") & ". Veja a coluna Status na aba BCS e o detalhe por conta e mês na aba LOG_BC." & vbLf & _
            IIf(mModo = "CÓPIA", "Os arquivos atualizados estão em: " & mPastaSaida, "Backups em: " & mPastaSaida), vbInformation, "Atualizar BCs"
     Exit Sub
 Falhou:
@@ -1414,7 +1426,7 @@ Private Function ConferirPECLD(wb As Workbook, unidade As String, ByRef resumo A
     Dim pPer As Long, pVal As Long, pCh As Long, pCli As Long, pNome As Long
     Dim rComp As Long, rCh As Long, rPCLD As Long, chaves As New Collection, k As String
     Dim t As Double, p As Double, fora As Double, nFora As Long, nomes As String, cli As String, nm As String
-    Dim causa As String, ruins As String, temP As Boolean
+    Dim causa As String, ruins As String, temP As Boolean, vRC As Variant, vRP As Variant
 
     ConferirPECLD = True
     If mIniComp = 0 Or mLimComp = 0 Then Exit Function
@@ -1433,6 +1445,7 @@ Private Function ConferirPECLD(wb As Workbook, unidade As String, ByRef resumo A
     If Not loP Is Nothing Then
         If Not loP.DataBodyRange Is Nothing Then
             pPer = IdxCol(loP, ".Período"): pVal = IdxCol(loP, ".Valor"): pCli = IdxCol(loP, ".Cliente")
+            If pVal = 0 Then pVal = IdxCol(loP, "Valor")              ' Barueri: coluna "Valor"
             pCh = IdxCol(loP, "CHAVE"): If pCh = 0 Then pCh = IdxCol(loP, ".ID")
             pNome = IdxCol(loP, "Nome Cliente")
             If pPer > 0 And pVal > 0 Then
@@ -1446,11 +1459,14 @@ Private Function ConferirPECLD(wb As Workbook, unidade As String, ByRef resumo A
         If Not loR.DataBodyRange Is Nothing Then
             rComp = IdxCol(loR, "COMPETENCIA"): rCh = IdxCol(loR, "CHAVE"): rPCLD = IdxCol(loR, "COM - PCLD")
             If rComp > 0 Then
-                vR = loR.DataBodyRange.Value: nR = loR.ListRows.Count
+                nR = loR.ListRows.Count
+                vR = ColunaArr(loR, rComp)
+                If rPCLD > 0 Then vRP = ColunaArr(loR, rPCLD)
                 If rCh > 0 Then
+                    vRC = ColunaArr(loR, rCh)
                     On Error Resume Next
                     For i = 1 To nR
-                        If Not IsError(vR(i, rCh)) Then chaves.Add True, CStr(vR(i, rCh))
+                        If Not IsError(vRC(i, 1)) Then chaves.Add True, CStr(vRC(i, 1))
                     Next i
                     On Error GoTo Fim
                 End If
@@ -1485,7 +1501,7 @@ Private Function ConferirPECLD(wb As Workbook, unidade As String, ByRef resumo A
         End If
         If rComp > 0 And rPCLD > 0 Then
             For i = 1 To nR
-                If PrimeiroDia(vR(i, rComp)) = mes Then p = p + NumOuZero(vR(i, rPCLD))
+                If PrimeiroDia(vR(i, 1)) = mes Then p = p + NumOuZero(vRP(i, 1))
             Next i
         End If
         If Abs(a) < 0.005 And Abs(t) < 0.005 And Abs(p) < 0.005 Then GoTo Proximo
@@ -1545,6 +1561,17 @@ Private Sub FormulasPadrao(wb As Workbook, lo As ListObject, mapa() As Long, ehF
     Next j
     If feitas <> "" Then AddLog unidade, "PECLD", "", Empty, 0, 0, 0, 0, "A T_PCLD não tinha fórmula na 1ª linha em " & feitas & ": as linhas novas receberam a fórmula padrão"
 End Sub
+
+' coluna de uma tabela como array (1 To n, 1 To 1), também quando a tabela tem 1 linha só
+Private Function ColunaArr(lo As ListObject, j As Long) As Variant
+    Dim v As Variant, a() As Variant
+    v = lo.ListColumns(j).DataBodyRange.Value
+    If IsArray(v) Then
+        ColunaArr = v
+    Else
+        ReDim a(1 To 1, 1 To 1): a(1, 1) = v: ColunaArr = a
+    End If
+End Function
 
 ' 1º dia do mês de uma data (Long); 0 se não for data
 Private Function PrimeiroDia(v As Variant) As Long
