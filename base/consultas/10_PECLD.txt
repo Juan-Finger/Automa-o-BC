@@ -1,11 +1,14 @@
-// PECLD (v1: testado na lógica com CPC48_5101_25112026.XLSX)
-// Lê os relatórios CPC48 da pasta de rede, só dos meses que o BC pode mudar, e devolve as PROVISÕES por Unidade BC.
+// PECLD (v2: lê também o mês anterior, base do Estorno; filtro de Exercício desligado por padrão)
+// Lê os relatórios CPC48 da pasta de rede, só dos meses que o BC pode mudar + o mês anterior a eles,
+// e devolve as PROVISÕES por Unidade BC (coluna Uso: "Provisão do mês" ou "Base do Estorno (mês anterior)").
 //   Pasta:   <Pasta PECLD>\<AAAA>\<NN.Mês>\CPC48_<EMPRESA>_<ddmmaaaa>.xlsx  (aba Sheet1, cabeçalho na linha 1)
 //   Filtros: Empresa (do nome do arquivo) + Loc.negócios (tabela T_PECLD_UNID)
-//            + Exercício = ano do BC (parâmetro "PECLD: só Exercício do ano do BC" = SIM/NÃO)
+//            + Exercício = ano da pasta, só se o parâmetro "PECLD: só Exercício do ano do BC" = SIM
+//              (padrão NÃO: o contábil provisiona também documentos de anos anteriores em aberto)
 //            + Data Proc. (última coluna) no mês da pasta (linha com Data Proc. vazia fica)
-//   O ESTORNO não vem daqui: a macro copia as Provisões do mês anterior que já estão no BC
-//   (nos 12 BCs, o Estorno do mês M é exatamente a Provisão de M-1: mesmo documento, item e valor).
+//   ESTORNO: a macro usa as linhas do mês anterior desta consulta (Provisão de M-1 = Estorno de M:
+//   mesmo documento, item e valor). Sem elas, usa as Provisões de M-1 que já estão no BC.
+//   Janeiro: o mês anterior é dezembro, na pasta do ano anterior (<Pasta PECLD>\<AAAA-1>\12.Dezembro).
 // Parâmetros (aba PARAMETROS):
 //   "Pasta PECLD" = caminho da pasta PCLD_BAIXA CREDITOS (a pasta acima das pastas de ano)
 //   "Mês do BC (automático)" e "Atualizar a partir de (automático)": a macro preenche sozinha.
@@ -23,25 +26,35 @@ let
         in if t = "" or List.Count(p) < 2 then "" else p{0} & "." & Text.PadEnd(Text.Start(p{1}, 2), 2, "0"),
     MesBC = NormMes(Valor("Mês do BC (automático)")),
     MesIni = let v = NormMes(Valor("Atualizar a partir de (automático)")) in if v = "" then MesBC else v,
-    FiltrarExercicio = Text.Upper(Valor("PECLD: só Exercício do ano do BC")) <> "NÃO",
+    FiltrarExercicio = Text.Upper(Valor("PECLD: só Exercício do ano do BC")) = "SIM",
     Ano = Text.Start(MesBC, 4),
-    NumMes = (t as text) => Number.From(Text.End(t, 2)),
+    // mês como número sequencial (ano*12 + mês - 1): atravessa a virada do ano
+    Seq = (t as text) => Number.From(Text.Start(t, 4)) * 12 + Number.From(Text.End(t, 2)) - 1,
+    SeqBC = if MesBC = "" then null else Seq(MesBC),
+    SeqAnt = if MesBC = "" then null else Seq(MesIni) - 1,     // mês anterior ao 1º liberado: base do Estorno
     // de-para unidade -> empresa + local de negócio (4 dígitos, com zeros à esquerda)
     Pad4 = (x) => if x = null or Txt(x) = "" then null else Text.PadStart(Txt(x), 4, "0"),
     Unid = Table.TransformColumns(Excel.CurrentWorkbook(){[Name = "T_PECLD_UNID"]}[Content],
         {{"Empresa", Pad4}, {"Loc.negócios", Pad4}, {"Unidade BC", Txt}}),
     Empresas = List.Distinct(Unid[Empresa]),
-    // 1) só a pasta do ano e só os meses liberados (não abre os outros arquivos: é o que deixa rápido)
-    PastaAno = if Raiz = "" or MesBC = "" then error Error.Record("Parâmetro vazio",
+    // 1) só as pastas de ano necessárias e só os meses liberados + o anterior (não abre os outros arquivos)
+    Raiz2 = if Raiz = "" or MesBC = "" then error Error.Record("Parâmetro vazio",
             "Preencha 'Pasta PECLD' na aba PARAMETROS e rode a macro AtualizarBase (ela preenche o mês do BC).")
-        else (if Text.EndsWith(Raiz, "\") then Raiz else Raiz & "\") & Ano & "\",
-    Arquivos = Folder.Files(PastaAno),
+        else (if Text.EndsWith(Raiz, "\") then Raiz else Raiz & "\"),
+    Anos = List.Transform(List.Distinct({Number.IntegerDivide(SeqAnt, 12), Number.IntegerDivide(SeqBC, 12)}), Text.From),
+    // pastas de ano que existem (a do ano anterior só é usada em janeiro e pode não existir)
+    AnosOk = List.Select(Anos, each List.Contains(Folder.Contents(Raiz2)[Name], _)),
+    Colunas = {"Content", "Name", "Extension", "Date modified", "Folder Path"},
+    LerAno = (a as text) => Table.AddColumn(Table.SelectColumns(Folder.Files(Raiz2 & a & "\"), Colunas),
+        "AnoPasta", each Number.From(a), Int64.Type),
+    Arquivos = if not List.Contains(AnosOk, Ano) then error Error.Record("Pasta do ano não encontrada", Raiz2 & Ano)
+        else Table.Combine(List.Transform(AnosOk, LerAno)),
     ComMes = Table.AddColumn(Arquivos, "MesPasta", each
-        let sub = Text.Split(Text.Middle([Folder Path], Text.Length(PastaAno)), "\"){0},
+        let sub = Text.Split(Text.Middle([Folder Path], Text.Length(Raiz2 & Text.From([AnoPasta]) & "\")), "\"){0},
             d = Text.Select(Text.Start(sub, 2), {"0".."9"})
         in if Text.Length(d) = 2 then Number.From(d) else null, Int64.Type),
     CPC = Table.SelectRows(ComMes, each [MesPasta] <> null
-        and [MesPasta] >= NumMes(MesIni) and [MesPasta] <= NumMes(MesBC)
+        and [AnoPasta] * 12 + [MesPasta] - 1 >= SeqAnt and [AnoPasta] * 12 + [MesPasta] - 1 <= SeqBC
         and Text.StartsWith(Text.Upper([Name]), "CPC48_")
         and Text.Lower([Extension]) = ".xlsx" and not Text.StartsWith([Name], "~")),
     ComEmpresa = Table.AddColumn(CPC, "EmpresaArq", each Text.Split([Name], "_"){1}, type text),
@@ -51,7 +64,7 @@ let
         let t = Text.BeforeDelimiter(Text.Split([Name], "_"){2}, ".")
         in try #date(Number.From(Text.Range(t, 4, 4)), Number.From(Text.Range(t, 2, 2)), Number.From(Text.Start(t, 2)))
            otherwise DateTime.Date([Date modified]), type date),
-    UmPorMes = Table.Group(ComData, {"MesPasta", "EmpresaArq"}, {{"Arq", each
+    UmPorMes = Table.Group(ComData, {"AnoPasta", "MesPasta", "EmpresaArq"}, {{"Arq", each
         Table.First(Table.Sort(_, {{"DataArq", Order.Descending}, {"Date modified", Order.Descending}}))}}),
     // colunas do relatório CPC48 (lista fixa: assim cada arquivo é aberto UMA vez só)
     ColunasCPC = {"Aprov.", "UUID", "Empresa", "Exercício", "Nº documento", "Item", "Loc.negócios", "Cliente",
@@ -72,19 +85,21 @@ let
     Lidos = Table.AddColumn(UmPorMes, "Dados", each Ler([Arq][Content])),
     ComNome = Table.AddColumn(Lidos, "Arquivo PECLD", each [Arq][Name], type text),
     Expande = if Table.IsEmpty(ComNome) then error Error.Record("Nenhum arquivo CPC48",
-            "Não achei CPC48_<empresa>_*.xlsx nas pastas dos meses " & MesIni & " a " & MesBC & " em " & PastaAno)
+            "Não achei CPC48_<empresa>_*.xlsx nas pastas dos meses " & MesIni & " a " & MesBC & " (e do mês anterior) em " & Raiz2)
         else Table.ExpandTableColumn(ComNome, "Dados", ColunasCPC),
     // 3) tira a linha de total (sem Nº documento) e filtra Exercício + Data Proc.
     Tipado = Table.TransformColumns(Expande, {{"Loc.negócios", Pad4}, {"Exercício", Txt}, {"Nº documento", Txt},
         {"Item", Txt}, {"Empresa", Txt}, {"Dias Vencido", Txt}}),
     SemTotal = Table.SelectRows(Tipado, each [#"Nº documento"] <> ""),
-    Filtro = Table.SelectRows(SemTotal, each (not FiltrarExercicio or [Exercício] = Ano)
-        and ([Data ref] = null or (Date.Month([Data ref]) = [MesPasta] and Text.From(Date.Year([Data ref])) = Ano))),
+    Filtro = Table.SelectRows(SemTotal, each (not FiltrarExercicio or [Exercício] = Text.From([AnoPasta]))
+        and ([Data ref] = null or (Date.Month([Data ref]) = [MesPasta] and Date.Year([Data ref]) = [AnoPasta]))),
     // 4) unidade do BC (empresa do arquivo + local de negócio)
     ComUnid = Table.NestedJoin(Filtro, {"EmpresaArq", "Loc.negócios"}, Unid, {"Empresa", "Loc.negócios"}, "U", JoinKind.Inner),
     UnidBC = Table.ExpandTableColumn(ComUnid, "U", {"Unidade BC"}),
-    Periodo = Table.AddColumn(UnidBC, ".Período", each #date(Number.From(Ano), [MesPasta], 1), type date),
+    Periodo = Table.AddColumn(UnidBC, ".Período", each #date([AnoPasta], [MesPasta], 1), type date),
     Movimento = Table.AddColumn(Periodo, ".Movimento", each "Provisão", type text),
-    Final = Table.RemoveColumns(Movimento, {"Arq", "MesPasta", "Data ref", "EmpresaArq"}, MissingField.Ignore)
+    Uso = Table.AddColumn(Movimento, "Uso", each
+        if [AnoPasta] * 12 + [MesPasta] - 1 = SeqAnt then "Base do Estorno (mês anterior)" else "Provisão do mês", type text),
+    Final = Table.RemoveColumns(Uso, {"Arq", "AnoPasta", "MesPasta", "Data ref", "EmpresaArq"}, MissingField.Ignore)
 in
     Final

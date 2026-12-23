@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -335,6 +335,7 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     Next pc
     Application.Calculate                    ' fórmulas que leem as dinâmicas
     Marcar tempos, "dinâmicas", t
+    If Not ConferirPECLD(wb, unidade, resumo) Then ok3 = False
     If mExportar Then
         resumo = resumo & ExportarCDiretosDoBC(wb, unidade)
         Marcar tempos, "exportar operação", t
@@ -447,6 +448,7 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     ReDim ehPlano(1 To ncol): ReDim ehFormula(1 To ncol): ReDim fCol(1 To ncol)
     For k = 1 To 15
         tIdx(k) = IdxCol(lo, mNomes(k))
+        If tIdx(k) = 0 And Norm(mNomes(k)) = "codigo centro de custo" Then tIdx(k) = IdxCol(lo, "CC")   ' Itajaí 5 e Sumaré
         If tIdx(k) = 0 Then
             resumo = resumo & rotulo & ": ERRO, a tabela não tem a coluna '" & mNomes(k) & "' (nada mudou nesta aba). "
             AddLog unidade, rotulo, "", Empty, 0, 0, 0, 0, "ERRO: falta a coluna " & mNomes(k)
@@ -1104,7 +1106,9 @@ End Function
 ' PECLD (tabela T_PCLD): para cada mês liberado (de "Atualizar a partir de" até o mês do BC)
 ' troca as linhas do mês por:
 '   Provisão = linhas da unidade na consulta PECLD da Base (relatório CPC48 do mês)
-'   Estorno  = as Provisões do mês anterior (as do BC; ou as novas, se o mês anterior também foi trocado)
+'   Estorno  = as Provisões do mês anterior: as novas, se o mês anterior também foi trocado; senão as do
+'              relatório CPC48 do mês anterior (a consulta lê 1 mês a mais); sem ele, as que já estão no BC.
+'              Estorno zerado (nada no relatório nem no BC) = ATENÇÃO no LOG e status VER LOG.
 ' Mês sem nenhuma linha da unidade na Base não é mexido (relatório não saiu ou unidade fora do de-para).
 ' Mês em que o BC já tem o mesmo nº de linhas e o mesmo total por movimento fica como está.
 ' Colunas de fórmula (A, .ID, .Valor, .Cliente) recebem a fórmula da 1ª linha da tabela.
@@ -1120,6 +1124,7 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
     Dim totP As Double, totE As Double, antNP As Long, antNE As Long, antTP As Double, antTE As Double
     Dim nTroca As Long, nMant As Long, nSem As Long, tinhaTotais As Boolean, ehTxt As Boolean
     Dim col() As Variant, curN As Long, falta As Long, mov As String
+    Dim ehUni() As Boolean, origem As String, semEst As String, bcN As Long, bcT As Double
 
     ProcessarPECLD = True
     Set lo = AcharTabela(wb, "T_PCLD")
@@ -1157,7 +1162,9 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
     Next j
     vS = src.DataBodyRange.Value
     nS = src.ListRows.Count
-    cap = nB + nS + 10
+    ReDim ehUni(1 To nS)
+    For i = 1 To nS: ehUni(i) = (Norm(Txt(vS(i, sU))) = Norm(unidade)): Next i
+    cap = nB + 2 * nS + 10                                ' cada linha da Base pode entrar 2 vezes (Provisão e Estorno do mês seguinte)
     ReDim saida(1 To cap, 1 To ncol)
     If nB > 0 Then
         ReDim apagar(1 To nB)
@@ -1172,7 +1179,7 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
         ' provisões novas do mês (Base)
         iniProv = nOut + 1
         For i = 1 To nS
-            If Norm(Txt(vS(i, sU))) = Norm(unidade) And PrimeiroDia(vS(i, sP)) = mes Then
+            If ehUni(i) And PrimeiroDia(vS(i, sP)) = mes Then
                 nOut = nOut + 1
                 For j = 1 To ncol
                     If mapa(j) > 0 Then saida(nOut, j) = vS(i, mapa(j))
@@ -1188,24 +1195,59 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
         Else
             ' estorno = provisões do mês anterior
             iniEst = nOut + 1
+            ' o que o BC tem de Provisão no mês anterior (para comparar com o relatório)
+            bcN = 0: bcT = 0
+            For i = 1 To nB
+                If PrimeiroDia(vB(i, cP)) = mesAnt And UCase$(Left$(Trim$(Txt(vB(i, cM))), 4)) = "PROV" Then
+                    bcN = bcN + 1: bcT = bcT + NumOuZero(vB(i, cV))
+                End If
+            Next i
             If ultProvMes = mesAnt Then
+                origem = "Provisões novas de " & Format$(CDate(mesAnt), "yyyy.mm")
                 For r = ultProvIni To ultProvFim
                     nOut = nOut + 1
                     For j = 1 To ncol: saida(nOut, j) = saida(r, j): Next j
                     saida(nOut, cP) = CDate(mes): saida(nOut, cM) = "Estorno"
                 Next r
             Else
-                For i = 1 To nB
-                    If PrimeiroDia(vB(i, cP)) = mesAnt And UCase$(Left$(Trim$(Txt(vB(i, cM))), 4)) = "PROV" Then
+                ' 1º: relatório CPC48 do mês anterior (linhas da consulta com .Período = mês anterior)
+                origem = "relatório CPC48 de " & Format$(CDate(mesAnt), "yyyy.mm")
+                For i = 1 To nS
+                    If ehUni(i) And PrimeiroDia(vS(i, sP)) = mesAnt Then
                         nOut = nOut + 1
                         For j = 1 To ncol
-                            If Not ehForm(j) Then saida(nOut, j) = vB(i, j)
+                            If mapa(j) > 0 Then saida(nOut, j) = vS(i, mapa(j))
                         Next j
                         saida(nOut, cP) = CDate(mes): saida(nOut, cM) = "Estorno"
                     End If
                 Next i
+                If nOut >= iniEst Then
+                    totE = 0
+                    For r = iniEst To nOut: totE = totE + NumOuZero(saida(r, cV)): Next r
+                    If bcN > 0 And Abs(bcT - totE) > 1 Then
+                        AddLog unidade, "PECLD", "Provisão", CDate(mesAnt), bcN, bcT, nOut - iniEst + 1, totE, _
+                               "ATENÇÃO: as Provisões de " & Format$(CDate(mesAnt), "yyyy.mm") & " no BC não batem com o relatório CPC48 desse mês (mês fechado, não foi mexido). O Estorno de " & Format$(CDate(mes), "yyyy.mm") & " usa o relatório"
+                    End If
+                Else
+                    ' 2º: sem o relatório do mês anterior na Base, usa as Provisões que já estão no BC
+                    origem = "Provisões de " & Format$(CDate(mesAnt), "yyyy.mm") & " que já estavam no BC"
+                    For i = 1 To nB
+                        If PrimeiroDia(vB(i, cP)) = mesAnt And UCase$(Left$(Trim$(Txt(vB(i, cM))), 4)) = "PROV" Then
+                            nOut = nOut + 1
+                            For j = 1 To ncol
+                                If Not ehForm(j) Then saida(nOut, j) = vB(i, j)
+                            Next j
+                            saida(nOut, cP) = CDate(mes): saida(nOut, cM) = "Estorno"
+                        End If
+                    Next i
+                End If
             End If
             nEst = nOut - iniEst + 1
+            If nEst = 0 Then
+                semEst = semEst & IIf(semEst = "", "", ", ") & Format$(CDate(mes), "yyyy.mm")
+                AddLog unidade, "PECLD", "Estorno", CDate(mes), 0, 0, 0, 0, _
+                       "ATENÇÃO: Estorno zerado. Não há Provisões de " & Format$(CDate(mesAnt), "yyyy.mm") & " nem no relatório CPC48 (pasta do mês anterior) nem no BC: o mês vai ficar só com as Provisões"
+            End If
             ' o que o BC já tem no mês
             antNP = 0: antNE = 0: antTP = 0: antTE = 0: totP = 0: totE = 0
             For i = 1 To nB
@@ -1230,13 +1272,17 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
                     If PrimeiroDia(vB(i, cP)) = mes Then apagar(i) = True: nApagar = nApagar + 1
                 Next i
                 AddLog unidade, "PECLD", "Provisão", CDate(mes), antNP, antTP, nProv, totP, "Provisões do mês trocadas pelas do relatório CPC48"
-                AddLog unidade, "PECLD", "Estorno", CDate(mes), antNE, antTE, nEst, totE, "Estorno = Provisões de " & Format$(CDate(mesAnt), "yyyy.mm")
+                AddLog unidade, "PECLD", "Estorno", CDate(mes), antNE, antTE, nEst, totE, "Estorno = " & origem
                 ultProvMes = mes: ultProvIni = iniProv: ultProvFim = iniProv + nProv - 1
             End If
         End If
         mes = CLng(DateSerial(Year(mes), Month(mes) + 1, 1))
     Loop
 
+    If semEst <> "" Then
+        resumo = resumo & "PECLD: ATENÇÃO, Estorno zerado em " & semEst & " (sem as Provisões do mês anterior). "
+        ProcessarPECLD = False
+    End If
     If nTroca = 0 Then
         resumo = resumo & "PECLD: " & nMant & " mês(es) já iguais" & IIf(nSem > 0, ", " & nSem & " sem linhas na Base", "") & ". "
         Exit Function
@@ -1312,6 +1358,118 @@ Private Function ProcessarPECLD(wb As Workbook, src As ListObject, unidade As St
     If tinhaTotais Then lo.ShowTotals = True
     resumo = resumo & "PECLD: " & nTroca & " mês(es) trocados (" & nApagar & " linhas saíram, " & nOut & " entraram)" & _
              IIf(nMant > 0, ", " & nMant & " já iguais", "") & IIf(nSem > 0, ", " & nSem & " sem linhas na Base", "") & ". "
+End Function
+
+'------------------------------------------------------------------------------------------
+' Conferência do PECLD depois do cálculo, mês a mês (meses liberados):
+'   A01 (linha COM - PCLD, colunas B..M = jan..dez)  x  Principal (coluna COM - PCLD, é o que vai para a DRE)
+'   e, para explicar a diferença: soma da aba PECLD (.Valor) e as linhas da aba PECLD que não chegam à
+'   Principal (cliente com erro/"??" no NOMES ou CHAVE sem linha na Principal do mês).
+' Diferença acima de R$ 1 = ATENÇÃO no LOG e status VER LOG. Não muda nada no BC.
+Private Function ConferirPECLD(wb As Workbook, unidade As String, ByRef resumo As String) As Boolean
+    Dim wsA As Worksheet, linA As Long, r As Long, mes As Long, vA As Variant, a As Double
+    Dim loP As ListObject, loR As ListObject, vP As Variant, vR As Variant, nP As Long, nR As Long, i As Long
+    Dim pPer As Long, pVal As Long, pCh As Long, pCli As Long, pNome As Long
+    Dim rComp As Long, rCh As Long, rPCLD As Long, chaves As New Collection, k As String
+    Dim t As Double, p As Double, fora As Double, nFora As Long, nomes As String, cli As String, nm As String
+    Dim causa As String, ruins As String, temP As Boolean
+
+    ConferirPECLD = True
+    If mIniComp = 0 Or mLimComp = 0 Then Exit Function
+    On Error GoTo Fim
+    ' A01: linha COM - PCLD
+    On Error Resume Next
+    Set wsA = wb.Worksheets("A01")
+    On Error GoTo Fim
+    If wsA Is Nothing Then Exit Function
+    For r = 1 To 400
+        If UCase$(Trim$(Txt(wsA.Cells(r, 1).Value))) = "COM - PCLD" Then linA = r: Exit For
+    Next r
+    If linA = 0 Then Exit Function
+
+    Set loP = AcharTabela(wb, "T_PCLD")
+    If Not loP Is Nothing Then
+        If Not loP.DataBodyRange Is Nothing Then
+            pPer = IdxCol(loP, ".Período"): pVal = IdxCol(loP, ".Valor"): pCli = IdxCol(loP, ".Cliente")
+            pCh = IdxCol(loP, "CHAVE"): If pCh = 0 Then pCh = IdxCol(loP, ".ID")
+            pNome = IdxCol(loP, "Nome Cliente")
+            If pPer > 0 And pVal > 0 Then
+                temP = True
+                vP = loP.DataBodyRange.Value: nP = loP.ListRows.Count
+            End If
+        End If
+    End If
+    Set loR = AcharTabela(wb, "RESULT_novo")
+    If Not loR Is Nothing Then
+        If Not loR.DataBodyRange Is Nothing Then
+            rComp = IdxCol(loR, "COMPETENCIA"): rCh = IdxCol(loR, "CHAVE"): rPCLD = IdxCol(loR, "COM - PCLD")
+            If rComp > 0 Then
+                vR = loR.DataBodyRange.Value: nR = loR.ListRows.Count
+                If rCh > 0 Then
+                    On Error Resume Next
+                    For i = 1 To nR
+                        If Not IsError(vR(i, rCh)) Then chaves.Add True, CStr(vR(i, rCh))
+                    Next i
+                    On Error GoTo Fim
+                End If
+            End If
+        End If
+    End If
+
+    mes = mIniComp
+    Do While mes < mLimComp
+        vA = wsA.Cells(linA, 1 + Month(mes)).Value
+        If IsError(vA) Then
+            AddLog unidade, "PECLD", "CONFERÊNCIA", CDate(mes), 0, 0, 0, 0, "A01 COM - PCLD com erro (links do A01 não abriram?): conferência não feita"
+            GoTo Proximo
+        End If
+        a = NumOuZero(vA): t = 0: p = 0: fora = 0: nFora = 0: nomes = ""
+        If temP Then
+            For i = 1 To nP
+                If PrimeiroDia(vP(i, pPer)) = mes Then
+                    t = t + NumOuZero(vP(i, pVal))
+                    cli = "": k = ""
+                    If pCli > 0 Then cli = Trim$(Txt(vP(i, pCli)))
+                    If pCh > 0 Then k = Txt(vP(i, pCh))
+                    If cli = "" Or cli = "??" Or Left$(cli, 1) = "#" Or (rCh > 0 And Not Existe(chaves, k)) Then
+                        If Abs(NumOuZero(vP(i, pVal))) >= 0.005 Then
+                            fora = fora + NumOuZero(vP(i, pVal)): nFora = nFora + 1
+                            nm = "": If pNome > 0 Then nm = Trim$(Txt(vP(i, pNome)))
+                            If nm <> "" And InStr(nomes, nm) = 0 And Len(nomes) < 200 Then nomes = nomes & IIf(nomes = "", "", ", ") & nm
+                        End If
+                    End If
+                End If
+            Next i
+        End If
+        If rComp > 0 And rPCLD > 0 Then
+            For i = 1 To nR
+                If PrimeiroDia(vR(i, rComp)) = mes Then p = p + NumOuZero(vR(i, rPCLD))
+            Next i
+        End If
+        If Abs(a) < 0.005 And Abs(t) < 0.005 And Abs(p) < 0.005 Then GoTo Proximo
+        If Abs(p - a) <= 1 Then
+            AddLog unidade, "PECLD", "CONFERÊNCIA", CDate(mes), 0, a, 0, p, "OK: Principal (COM - PCLD) = A01. Aba PECLD " & Format$(t, "#,##0.00")
+        Else
+            causa = ""
+            If loP Is Nothing Then
+                causa = "o BC não tem a aba PECLD (T_PCLD) ou a unidade está fora da T_PECLD_UNID da Base. "
+            ElseIf Abs(t - a) > 1 Then
+                causa = "a aba PECLD (" & Format$(t, "#,##0.00") & ") já não bate com a A01: confira o Estorno do mês, a T_PECLD_UNID (empresa/local de negócio) " & _
+                        "e se a diferença é recuperação ou perda de crédito (contas 4.1.1.12.1.10 / .11, que não vêm no CPC48). "
+            End If
+            If nFora > 0 Then causa = causa & nFora & " linha(s) da aba PECLD (" & Format$(fora, "#,##0.00") & ") não chegam à Principal: cliente sem nome no NOMES ou sem linha no mês (" & nomes & "). "
+            If causa = "" Then causa = "a aba PECLD bate com a A01; a diferença está na Principal (fórmula da coluna COM - PCLD ou C_Diretos com COM - PCLD). "
+            AddLog unidade, "PECLD", "CONFERÊNCIA", CDate(mes), 0, a, 0, p, "ATENÇÃO: Principal (COM - PCLD) diferente da A01: " & causa
+            ruins = ruins & IIf(ruins = "", "", ", ") & Format$(CDate(mes), "yyyy.mm") & " " & Format$(p - a, "#,##0")
+            ConferirPECLD = False
+        End If
+Proximo:
+        mes = CLng(DateSerial(Year(mes), Month(mes) + 1, 1))
+    Loop
+    If ruins <> "" Then resumo = resumo & "PECLD NÃO BATE COM A A01 (Principal - A01): " & ruins & " (ver LOG). "
+    Exit Function
+Fim:
+    AddLog unidade, "PECLD", "CONFERÊNCIA", Empty, 0, 0, 0, 0, "Conferência do PECLD não terminou: " & Err.Description
 End Function
 
 ' 1º dia do mês de uma data (Long); 0 se não for data
@@ -2334,7 +2492,8 @@ End Sub
 
 ' cria na T_PARAM as linhas de escolha que ainda não existem (nunca muda o valor de uma linha que já existe)
 Private Sub GarantirParametros()
-    CriarParamSeFaltar "Contas liberadas sem histórico", "", "UNIDADE|conta; ... entram no BC mesmo sem histórico na aba (ex.: CD SALVADOR|41102111)"
+    CriarParamSeFaltar "Contas liberadas sem histórico", "", "UNIDADE|conta; ... entram no BC mesmo sem histórico na aba (ex.: CD SALVADOR|41102111). *|conta = todas as unidades"
+    CriarParamSeFaltar "PECLD: só Exercício do ano do BC", "NÃO", "NÃO = traz também documentos de anos anteriores ainda provisionados (como o contábil). SIM = só documentos do ano"
     CriarParamSeFaltar "Preencher clientes na Principal", "SIM", "SIM = inclui na Principal os meses que faltam, com os clientes do último mês"
     CriarParamSeFaltar "Pasta da ocupação (Power BI)", "", "exports do Power BI (1 por unidade e mês); aceita {AAAA.MM}; vazio = não preenche a OCUPAÇÃO"
     CriarParamSeFaltar "Exportar C_DIRETOS para operação", "NÃO", "SIM = gera um arquivo da C_Diretos por BC para a operação identificar os clientes"
@@ -2480,7 +2639,8 @@ End Function
 
 Private Function ContaLiberada(unidade As String, conta As String) As Boolean
     If mLiberadas = "" Then Exit Function
-    ContaLiberada = InStr(mLiberadas, ";" & Norm(unidade) & "|" & conta & ";") > 0
+    ContaLiberada = InStr(mLiberadas, ";" & Norm(unidade) & "|" & conta & ";") > 0 _
+                 Or InStr(mLiberadas, ";*|" & conta & ";") > 0         ' *|conta = todas as unidades
 End Function
 
 Private Function ParamValor(nome As String) As String

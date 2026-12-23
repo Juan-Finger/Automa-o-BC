@@ -89,6 +89,11 @@ Os `.bas` estão em Windows-1252 com CRLF: importe pelo editor do VBA (*Arquivo 
 
 ## Próximos passos
 
-- PECLD (relatório SAP em pasta de rede) → tabela `T_PCLD`.
-- OCUPAÇÃO (BI) → matriz cliente × mês.
-- Padronização das abas entre os 12 BCs.
+- Padronização das abas entre os 12 BCs (layout da `T_PCLD` e fórmula COM - PCLD da Principal).
+- Recuperação e perda de crédito (contas 4.1.1.12.1.10 e .11) no botão do Plano, liberadas com `*|conta`.
+
+## PECLD (v15)
+
+- Provisão do mês = relatório CPC48 do mês (consulta `10_PECLD`).
+- Estorno do mês = Provisão do mês anterior, lida do relatório CPC48 do mês anterior (a consulta lê um mês a mais; em janeiro, dezembro na pasta do ano anterior). Sem esse relatório, usa as Provisões que já estão no BC; sem nenhum dos dois, o LOG avisa que o Estorno ficou zerado.
+- Depois do cálculo, a macro confere mês a mês a Principal (COM - PCLD) com a A01 e grava no LOG a diferença e a causa provável: aba PECLD diferente da A01, clientes que não chegam à Principal, BC sem aba PECLD.
