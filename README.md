@@ -83,6 +83,12 @@ Para cada BC marcado (`Atualizar = SIM`) e cada tabela (OUTRAS RECEITAS `T_Outra
 
 Tudo o que mudou vai para LOG_BC (por conta × mês, e cada documento diferente/removido).
 
+## Rodar de novo sem perder o que já foi preenchido
+
+- `Abas que a macro atualiza` (PARAMETROS): `TODAS` ou só algumas, separadas por `;` (`OUTRAS RECEITAS; C_DIRETOS; ROL; PECLD; PRINCIPAL; OCUPAÇÃO`). As outras abas do BC ficam como estão.
+- `BC de partida (modo CÓPIA)`: `ORIGINAL` (padrão) parte do BC da pasta do mês; `ÚLTIMA CÓPIA` parte da cópia `_ATUALIZADO_` salva por último na pasta de saída, com o que já foi preenchido nela.
+- Nas abas que a macro mexe, mês e documento com o mesmo total ficam como estão (rateio e NOME preservados).
+
 ## Encoding
 
 Os `.bas` estão em Windows-1252 com CRLF: importe pelo editor do VBA (*Arquivo > Importar arquivo*), não copie e cole. As consultas `.txt` estão em UTF-8: cole no Editor Avançado do Power Query.

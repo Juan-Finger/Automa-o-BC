@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -42,6 +42,8 @@ Private mExpIni As Long, mExpIniTxt As String, mPastaExp As String
 Private mPrincipal As Boolean         ' incluir na Principal (RESULT_novo) os meses que faltam
 Private mOcup As Collection           ' ocupação do Power BI: chave "unidade|mês" -> Array(nomes, valores, n, arquivo, data)
 Private mOcupUnid As String           ' ";unidade;" das unidades com ocupação lida
+Private mAbas As String               ' ";pecld;c_diretos;" = só essas abas; "" = todas
+Private mUltCopia As Boolean          ' modo CÓPIA: partir da última cópia _ATUALIZADO_ da pasta de saída
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -93,11 +95,16 @@ Public Sub AtualizarBCs()
     If nSel = 0 Then MsgBox "Nenhum BC com Atualizar = SIM na aba BCS.", vbExclamation: Exit Sub
 
     DefinirLimiteComp
+    GarantirParametros
+    mAbas = LerAbas()
+    mUltCopia = (mModo = "CÓPIA" And Left$(Norm(ParamValor("BC de partida (modo CÓPIA)")), 6) = "ultima")
     mExportar = False                         ' lido de novo do parâmetro a cada rodada
     If Not DefinirExportacao() Then Exit Sub
     If MsgBox("Atualizar " & nSel & " BC(s) com os dados deste arquivo?" & vbLf & vbLf & _
               IIf(mExportar, "Exporta a C_DIRETOS de " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & " para a operação em:" & vbLf & mPastaExp & vbLf & vbLf, "") & _
               "Modo: " & mModo & IIf(mModo = "CÓPIA", " (os BCs originais não são alterados)", " (backup antes de salvar por cima)") & vbLf & _
+              IIf(mUltCopia, "Parte da ÚLTIMA CÓPIA _ATUALIZADO_ de cada BC na pasta de saída (o que você já preencheu nela fica)" & vbLf, "") & _
+              "Abas que podem mudar: " & AbasTxt() & vbLf & _
               IIf(mPastaBCs <> "", "BCs do mês " & mMes & IIf(mMesAuto, " (pasta mais recente)", "") & ":" & vbLf & mPastaBCs & vbLf, "") & _
               IIf(mIniTxt <> "", "Meses que podem mudar: " & IIf(mIniTxt = mMes, "só " & mMes, "de " & mIniTxt & " a " & mMes) & " (anteriores ficam como estão)" & vbLf, "") & _
               "Saída: " & mPastaSaida & vbLf & vbLf & _
@@ -243,7 +250,7 @@ Private Function PrepararPastaBase() As Boolean
 End Function
 
 '------------------------------------------------------------------------------------------
-Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As ListObject, loCD As ListObject, loROL As ListObject, _
+Private Function AtualizarUmBC(unidade As String, ByVal caminho As String, loOR As ListObject, loCD As ListObject, loROL As ListObject, _
                                contasOR As String, contasCD As String, contasROL As String) As String
     Dim wb As Workbook, resumo As String, ok1 As Boolean, ok2 As Boolean, ok3 As Boolean, nomeArq As String, destino As String
     Dim nPivErro As Long, msgErro As String
@@ -257,6 +264,17 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
         Exit Function
     End If
     nomeArq = Mid$(caminho, InStrRev(caminho, "\") + 1)
+    If mUltCopia Then
+        destino = UltimaCopia(nomeArq)
+        If destino <> "" Then
+            caminho = destino
+            resumo = "partiu de " & Mid$(destino, InStrRev(destino, "\") + 1) & " | "
+            AddLog unidade, "", "", Empty, 0, 0, 0, 0, "BC de partida: última cópia " & destino
+        Else
+            resumo = "sem cópia _ATUALIZADO_ na pasta de saída: partiu do original | "
+        End If
+        destino = ""
+    End If
     Set wbAberto = ArquivoAberto(caminho)
     If Not wbAberto Is Nothing Then
         If mModo <> "CÓPIA" And Not wbAberto.ReadOnly And Not wbAberto.Saved Then
@@ -278,6 +296,10 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     If mModo = "CÓPIA" Then
         ' trabalha direto na cópia: o BC original nunca é aberto para edição
         destino = mPastaSaida & SemExtensao(nomeArq) & "_ATUALIZADO_" & mCarimbo & Extensao(nomeArq)
+        If LCase$(destino) = LCase$(caminho) Then
+            AtualizarUmBC = "A CÓPIA DE PARTIDA TEM O MESMO NOME DA NOVA (rodou 2 vezes no mesmo minuto): espere 1 minuto e rode de novo"
+            Exit Function
+        End If
         If wbAberto Is Nothing Then
             FileCopy caminho, destino
         Else
@@ -300,20 +322,21 @@ Private Function AtualizarUmBC(unidade As String, caminho As String, loOR As Lis
     falhaFontes = AbrirFontes(wb, mFontes)
     Marcar tempos, "links", t
 
-    ok1 = ProcessarTabela(wb, "T_OutrasReceitas", "OUTRAS RECEITAS", loOR, unidade, contasOR, resumo)
-    ok2 = ProcessarTabela(wb, "C_Diretos", "C_DIRETOS", loCD, unidade, contasCD, resumo)
-    ok3 = True
-    If Not loROL Is Nothing And contasROL <> "|" Then
+    ok1 = True: ok2 = True: ok3 = True
+    If mAbas <> "" Then resumo = resumo & "só as abas " & AbasTxt() & ": "
+    If AbaLigada("OUTRAS RECEITAS") Then ok1 = ProcessarTabela(wb, "T_OutrasReceitas", "OUTRAS RECEITAS", loOR, unidade, contasOR, resumo)
+    If AbaLigada("C_DIRETOS") Then ok2 = ProcessarTabela(wb, "C_Diretos", "C_DIRETOS", loCD, unidade, contasCD, resumo)
+    If Not loROL Is Nothing And contasROL <> "|" And AbaLigada("ROL") Then
         ' a tabela da aba ROL tem nomes diferentes nos BCs (T_ROL, _RAZAO, _ROL)
         ok3 = ProcessarTabela(wb, "T_ROL|_RAZAO|_ROL", "ROL", loROL, unidade, contasROL, resumo)
     End If
-    If Not mPCLD Is Nothing Then
+    If Not mPCLD Is Nothing And AbaLigada("PECLD") Then
         If Not ProcessarPECLD(wb, mPCLD, unidade, resumo) Then ok3 = False
     End If
-    If mPrincipal Then
+    If mPrincipal And AbaLigada("PRINCIPAL") Then
         If Not ProcessarPrincipal(wb, unidade, resumo) Then ok3 = False
     End If
-    If Not mOcup Is Nothing Then
+    If Not mOcup Is Nothing And AbaLigada("OCUPAÇÃO") Then
         If mOcup.Count > 0 Then
             If Not ProcessarOcupacao(wb, unidade, resumo) Then ok3 = False
         End If
@@ -2544,6 +2567,8 @@ End Sub
 ' cria na T_PARAM as linhas de escolha que ainda não existem (nunca muda o valor de uma linha que já existe)
 Private Sub GarantirParametros()
     CriarParamSeFaltar "Contas liberadas sem histórico", "", "UNIDADE|conta; ... entram no BC mesmo sem histórico na aba (ex.: CD SALVADOR|41102111). *|conta = todas as unidades"
+    CriarParamSeFaltar "Abas que a macro atualiza", "TODAS", "TODAS ou só algumas, separadas por ; (OUTRAS RECEITAS; C_DIRETOS; ROL; PECLD; PRINCIPAL; OCUPAÇÃO). As outras abas do BC ficam como estão"
+    CriarParamSeFaltar "BC de partida (modo CÓPIA)", "ORIGINAL", "ORIGINAL = parte do BC da pasta do mês. ÚLTIMA CÓPIA = parte da cópia _ATUALIZADO_ mais recente (salva por último) da pasta de saída, com o que já foi preenchido nela"
     CriarParamSeFaltar "PECLD: só Exercício do ano do BC", "NÃO", "NÃO = traz também documentos de anos anteriores ainda provisionados (como o contábil). SIM = só documentos do ano"
     CriarParamSeFaltar "Preencher clientes na Principal", "SIM", "SIM = inclui na Principal os meses que faltam, com os clientes do último mês"
     CriarParamSeFaltar "Pasta da ocupação (Power BI)", "", "exports do Power BI (1 por unidade e mês); aceita {AAAA.MM}; vazio = não preenche a OCUPAÇÃO"
@@ -2686,6 +2711,40 @@ Private Function LerLiberadas() As String
             If u <> "" And c <> "" Then LerLiberadas = LerLiberadas & u & "|" & c & ";"
         End If
     Next i
+End Function
+
+' PARAMETROS > "Abas que a macro atualiza": TODAS (ou vazio) ou lista separada por ; ou ,
+Private Function LerAbas() As String
+    Dim s As String, itens() As String, i As Long, a As String
+    s = Replace(Replace(ParamValor("Abas que a macro atualiza"), ",", ";"), vbLf, ";")
+    If Trim$(s) = "" Or Norm(s) = "todas" Then Exit Function
+    itens = Split(s, ";")
+    For i = LBound(itens) To UBound(itens)
+        a = Norm(itens(i))
+        If a <> "" Then LerAbas = LerAbas & IIf(LerAbas = "", ";", "") & a & ";"
+    Next i
+End Function
+
+Private Function AbasTxt() As String
+    If mAbas = "" Then AbasTxt = "TODAS" Else AbasTxt = UCase$(Replace(Mid$(mAbas, 2, Len(mAbas) - 2), ";", ", "))
+End Function
+
+Private Function AbaLigada(nome As String) As Boolean
+    AbaLigada = (mAbas = "") Or InStr(mAbas, ";" & Norm(nome) & ";") > 0
+End Function
+
+' cópia "<BC>_ATUALIZADO_*" mais recente (data de gravação) na pasta de saída; "" se não houver
+Private Function UltimaCopia(nomeArq As String) As String
+    Dim f As String, melhor As String, dMelhor As Date, d As Date
+    f = Dir$(mPastaSaida & SemExtensao(nomeArq) & "_ATUALIZADO_*" & Extensao(nomeArq))
+    Do While f <> ""
+        If Left$(f, 2) <> "~$" Then
+            d = FileDateTime(mPastaSaida & f)
+            If melhor = "" Or d > dMelhor Then melhor = f: dMelhor = d
+        End If
+        f = Dir$()
+    Loop
+    If melhor <> "" Then UltimaCopia = mPastaSaida & melhor
 End Function
 
 Private Function ContaLiberada(unidade As String, conta As String) As Boolean
