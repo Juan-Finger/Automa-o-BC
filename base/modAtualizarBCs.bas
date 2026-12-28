@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -1924,7 +1924,7 @@ Private Function ExportarCDiretosDoBC(wb As Workbook, unidade As String) As Stri
                         pend(i) = True: nPend = nPend + 1: vPend = vPend + valor
                     End If
                 End If
-                If pend(i) And cDoc > 0 Then GuardarSeNovo grupos, ChaveDoc(v, i, cDoc, cConta, m), True
+                If pend(i) And cDoc > 0 Then GuardarSeNovo grupos, ChaveDocExp(v, i, cDoc, cConta, m), True
             End If
         Next i
         ' 2ª passada: as linhas pendentes e as outras do mesmo documento
@@ -1934,7 +1934,7 @@ Private Function ExportarCDiretosDoBC(wb As Workbook, unidade As String) As Stri
                 If pend(i) Then
                     vai(i) = True
                 ElseIf cDoc > 0 Then
-                    If Existe(grupos, ChaveDoc(v, i, cDoc, cConta, m)) Then vai(i) = True: nJunto = nJunto + 1
+                    If Existe(grupos, ChaveDocExp(v, i, cDoc, cConta, m)) Then vai(i) = True: nJunto = nJunto + 1
                 End If
             End If
             If vai(i) Then n = n + 1
@@ -2058,9 +2058,9 @@ FalhouExp:
 End Function
 
 ' documento + conta + mês: a volta da operação troca o grupo inteiro
-Private Function ChaveDoc(v As Variant, i As Long, cDoc As Long, cConta As Long, m As Long) As String
-    ChaveDoc = Txt(v(i, cDoc)) & "|" & m
-    If cConta > 0 Then ChaveDoc = ChaveDoc & "|" & Txt(v(i, cConta))
+Private Function ChaveDocExp(v As Variant, i As Long, cDoc As Long, cConta As Long, m As Long) As String
+    ChaveDocExp = Txt(v(i, cDoc)) & "|" & m
+    If cConta > 0 Then ChaveDocExp = ChaveDocExp & "|" & Txt(v(i, cConta))
 End Function
 
 ' categorias (cabeçalho da coluna da Principal) que a Principal soma POR CLIENTE na C_Diretos:

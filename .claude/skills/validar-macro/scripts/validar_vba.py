@@ -18,6 +18,55 @@ def sem_comentario(l):
     s = re.sub(r'"[^"]*"', '""', s)
     return re.sub(r'^\s*Rem\b.*', '', s, flags=re.I)
 
+def sem_dim(s):
+    """variáveis atribuídas sem Dim/parâmetro/variável de módulo (Option Explicit: 'Variável não definida')"""
+    semc = sem_comentario
+    KW=set('if then else elseif end for to step next do loop while wend until with select case each in set let get dim redim preserve private public function sub property exit goto on error resume new as and or not is mod like call const true false nothing empty null me byval byref optional static option explicit'.split())
+    procs=set(); mod=set()
+    for l in s:
+        m=re.match(r'\s*(?:Private|Public)?\s*(?:Function|Sub|Property \w+)\s+(\w+)',semc(l))
+        if m: procs.add(m.group(1).lower())
+    for l in s:
+        c=semc(l)
+        if re.match(r'\s*(Private|Public)?\s*(Function|Sub|Property)\b',c): break
+        m=re.match(r'\s*(?:Private|Public|Dim)\s+(?:Const\s+)?(.*)',c)
+        if m:
+            for p in re.split(r',(?![^(]*\))',m.group(1)):
+                v=re.match(r'\s*(\w+)',p)
+                if v: mod.add(v.group(1).lower())
+    i=0; probs=[]
+    while i<len(s):
+        c=semc(s[i]); m=re.match(r'\s*(?:Private|Public)?\s*(?:Function|Sub|Property \w+)\s+(\w+)\s*\((.*)\)',c)
+        if m:
+            name=m.group(1); dec={name.lower()}
+            for p in m.group(2).split(','):
+                v=re.match(r'\s*(?:Optional\s+)?(?:ByVal\s+|ByRef\s+)?(\w+)',p)
+                if v: dec.add(v.group(1).lower())
+            j=i+1; lines=[]
+            while j<len(s) and not re.match(r'\s*End (Function|Sub|Property)\b',semc(s[j])):
+                lines.append((j+1,semc(s[j]))); j+=1
+            for n,cc in lines:
+                for d in re.finditer(r'\b(?:Dim|Static|Const)\s+(.*)',cc):
+                    for p in re.split(r',(?![^(]*\))',d.group(1)):
+                        v=re.match(r'\s*(\w+)',p)
+                        if v: dec.add(v.group(1).lower())
+            labels={re.match(r'\s*(\w+):',cc).group(1).lower() for n,cc in lines if re.match(r'\s*\w+:\s*$',cc)}
+            for n,cc in lines:
+                for st in re.split(r':(?=(?:[^"]*"[^"]*")*[^"]*$)',cc):
+                    st=st.strip()
+                    while True:
+                        st2=re.sub(r'^(If .*? Then|Else)\s*','',st)
+                        if st2==st: break
+                        st=st2
+                    m2=re.match(r'(Set\s+|For\s+(?:Each\s+)?)?(\w+)\s*(\([^=]*\))?\s*(=|\bIn\b)',st)
+                    if m2 and not re.match(r'(ReDim|Call|Exit|End|Next|Loop|Do|Case|Select|With|GoTo|On|Resume|Debug|Erase|Kill|Name|Print|Mid\$?)\b',st,re.I):
+                        t=m2.group(2).lower()
+                        if t not in dec and t not in mod and t not in procs and t not in KW and t not in labels:
+                            probs.append((n,name,m2.group(2)))
+            i=j
+        i+=1
+    return probs
+
 def validar(caminho):
     erros, avisos = [], []
     bruto = open(caminho, 'rb').read()
@@ -74,6 +123,32 @@ def validar(caminho):
         for p in PROIBIDOS:
             if re.search(p, cod, re.I): erros.append(f'linha {n}: uso proibido ({p.strip("^\\\\bs*()")}) — só VBA nativo')
     for nome, n in pilha: erros.append(f'linha {n}: {nome} aberto e nunca fechado')
+    # nome repetido no módulo (procedimento x procedimento, ou x variável/constante de módulo): "Nome repetido encontrado"
+    vistos, modulo = {}, True
+    for n, l in enumerate(linhas, 1):
+        cod = sem_comentario(l).strip()
+        m = re.match(r'(?:(?:Private|Public|Friend)\s+)?(?:Static\s+)?(Function|Sub|Property\s+(?:Get|Let|Set))\s+(\w+)', cod, re.I)
+        if m:
+            modulo = False
+            tipo, nome = m.group(1).split()[0].lower(), m.group(2).lower()
+            chave = nome + ('|prop' if tipo == 'property' else '')
+            if chave in vistos and not (tipo == 'property' and vistos[chave][1] == 'property'):
+                erros.append(f'linha {n}: nome repetido "{m.group(2)}" (já declarado na linha {vistos[chave][0]}) — o VBA não compila')
+            vistos.setdefault(chave, (n, tipo))
+        elif modulo:
+            m = re.match(r'(?:Private|Public|Dim|Global)\s+(?:Const\s+)?(.*)', cod, re.I)
+            if m and not re.match(r'(?:Private|Public)\s+(?:Declare|Type|Enum)\b', cod, re.I):
+                for parte in re.split(r',(?![^(]*\))', m.group(1)):
+                    v = re.match(r'\s*(\w+)', parte)
+                    if v:
+                        k = v.group(1).lower()
+                        if k in vistos: erros.append(f'linha {n}: nome repetido "{v.group(1)}" (já declarado na linha {vistos[k][0]})')
+                        vistos.setdefault(k, (n, 'var'))
+    for nome, (n, tipo) in list(vistos.items()):
+        if nome.endswith('|prop') and nome[:-5] in vistos:
+            erros.append(f'linha {n}: Property "{nome[:-5]}" com o mesmo nome de outro procedimento/variável')
+    if re.search(r'(?im)^\s*Option Explicit', txt):
+        for n, proc, var in sem_dim(linhas): erros.append(f'linha {n}: "{var}" sem Dim em {proc} (Option Explicit: Variável não definida)')
     for n, l in enumerate(linhas, 1):
         for p, o in SENSIVEIS:
             if re.search(p, l, re.I): erros.append(f'linha {n}: {o} no código (não pode ir ao repositório)')
