@@ -1,0 +1,74 @@
+// QUADRO_MO (v1): pessoas por cargo e cliente, por unidade e mês, para o % MO UNIDADE (quadro × salário médio)
+// Lê os .xlsx/.xlsm/.csv da pasta do parâmetro "Pasta do quadro MO" (e subpastas).
+// Layout padrão (tabela QUADRO ou 1ª aba, cabeçalho na linha 1) - modelo: Modelo_Quadro_MO.xlsx, gerado fora do repositório:
+//   Unidade | Competência | Cliente | Cargo | Quantidade
+//   - Unidade: como na coluna "Unidade BC" da T_BCS (ex.: CD ITAJAÍ 1). Sem a coluna, vale o nome do
+//     arquivo até " - " (ex.: "CD ITAJAÍ 1 - Quadro 2026.11.xlsx").
+//   - Competência: data do mês (01/11/2026), 11/2026 ou 2026.11
+//   - Cliente: como no NOMES_SAP (DE) do BC; INDIRETO ou vazio = pessoa que não é de um cliente só
+//   - Cargo: como na T_SALARIO_CARGO (aba MO_SALARIOS)
+//   - Quantidade: pessoas (aceita fração: 0,5 para quem divide o turno entre 2 clientes)
+//   Aceita também os cabeçalhos Mês, Função, Qtd, Qtde, Pessoas. CSV: separador ; e UTF-8.
+// Sem nome nem matrícula (LGPD). Parâmetro vazio ou pasta inexistente = tabela vazia (a macro não mexe no % MO).
+// Arquivo fora do layout não trava a atualização: vira uma linha com a coluna Erro preenchida (a macro põe no LOG).
+// Quando a operação padronizar os arquivos, só esta consulta muda: a macro lê a tabela QUADRO_MO.
+// Carregar como: Tabela QUADRO_MO (aba QUADRO_MO da Base).
+let
+    Param = Excel.CurrentWorkbook(){[Name = "T_PARAM"]}[Content],
+    Valor = (nome as text) =>
+        let r = Table.SelectRows(Param, each Text.Lower(Text.Trim(Text.From([#"Parâmetro"]))) = Text.Lower(nome))
+        in if Table.IsEmpty(r) or r{0}[Valor] = null then "" else Text.Trim(Text.From(r{0}[Valor])),
+    Pasta = Valor("Pasta do quadro MO"),
+    Colunas = {"Unidade", "Competência", "Cliente", "Cargo", "Quantidade"},
+    Tipo = type table [Unidade = text, #"Competência" = date, Cliente = text, Cargo = text,
+                       Quantidade = number, Arquivo = text, Erro = text],
+    Vazia = #table(Tipo, {}),
+    SemAcento = (t as text) => List.Accumulate(
+        {{"á","a"},{"à","a"},{"ã","a"},{"â","a"},{"é","e"},{"ê","e"},{"í","i"},{"ó","o"},{"õ","o"},{"ô","o"},{"ú","u"},{"ç","c"}},
+        Text.Lower(Text.Trim(t)), (s, p) => Text.Replace(s, p{0}, p{1})),
+    Mapear = (n as text) => let h = SemAcento(n) in
+        if List.Contains({"unidade", "unidade bc"}, h) then "Unidade"
+        else if List.Contains({"competencia", "mes", "mes/ano"}, h) then "Competência"
+        else if h = "cliente" then "Cliente"
+        else if List.Contains({"cargo", "funcao"}, h) then "Cargo"
+        else if List.Contains({"quantidade", "qtd", "qtde", "pessoas"}, h) then "Quantidade"
+        else n,
+    // 01/11/2026, 11/2026, 2026.11, 2026-11 ou data -> 1º dia do mês
+    Mes = (x) => try (
+        if x is date then Date.StartOfMonth(x)
+        else if x is datetime then Date.StartOfMonth(Date.From(x))
+        else if x is number then Date.StartOfMonth(Date.From(x))
+        else let p = Text.SplitAny(Text.Trim(Text.From(x)), "./-") in
+            if List.Count(p) = 3 then #date(Number.From(p{2}), Number.From(p{1}), 1)
+            else if Text.Length(p{0}) = 4 then #date(Number.From(p{0}), Number.From(p{1}), 1)
+            else #date(Number.From(p{1}), Number.From(p{0}), 1)) otherwise null,
+    Num = (x) => try (if x is number then x else Number.FromText(Text.Trim(Text.From(x)), "pt-BR")) otherwise null,
+    Txt = (x) => if x = null then null else Text.Trim(Text.From(x)),
+    Ler = (conteudo as binary, ext as text, nome as text) as table =>
+        let
+            Bruta = if ext = ".csv"
+                then Table.PromoteHeaders(Csv.Document(conteudo, [Delimiter = ";", Encoding = 65001]), [PromoteAllScalars = true])
+                else let wb = Excel.Workbook(conteudo, true),
+                         tb = Table.SelectRows(wb, each [Kind] = "Table" and Text.Upper([Name]) = "QUADRO"),
+                         sh = Table.SelectRows(wb, each [Kind] = "Sheet")
+                     in if not Table.IsEmpty(tb) then tb{0}[Data] else sh{0}[Data],
+            Nomes = Table.TransformColumnNames(Bruta, each Mapear(Text.From(_))),
+            ComUnid = if Table.HasColumns(Nomes, "Unidade") then Nomes
+                else Table.AddColumn(Nomes, "Unidade", each Text.Trim(Text.BeforeDelimiter(nome, " - "))),
+            Faltam = List.Difference(Colunas, Table.ColumnNames(ComUnid)),
+            Ok = Table.FromRecords(List.Transform(Table.ToRecords(Table.SelectColumns(ComUnid, Colunas)), each [
+                Unidade = Txt([Unidade]), #"Competência" = Mes([#"Competência"]), Cliente = Txt([Cliente]),
+                Cargo = Txt([Cargo]), Quantidade = Num([Quantidade]), Arquivo = nome,
+                Erro = if Mes([#"Competência"]) = null or Num([Quantidade]) = null
+                       then "linha com Competência ou Quantidade inválida" else null]), Tipo)
+        in if List.IsEmpty(Faltam) then Table.SelectRows(Ok, each [Unidade] <> null or [Cargo] <> null)
+           else #table(Tipo, {{null, null, null, null, null, nome, "faltam as colunas " & Text.Combine(Faltam, ", ")}}),
+    Arquivos = if Pasta = "" then null else try Folder.Files(Pasta) otherwise null,
+    Validos = if Arquivos = null then null else Table.SelectRows(Arquivos, each
+        List.Contains({".xlsx", ".xlsm", ".csv"}, Text.Lower([Extension])) and not Text.StartsWith([Name], "~$")),
+    Lidos = if Validos = null or Table.IsEmpty(Validos) then {Vazia} else List.Transform(Table.ToRecords(Validos), each
+        let r = try Ler([Content], Text.Lower([Extension]), [Name]) in
+        if r[HasError] then #table(Tipo, {{null, null, null, null, null, [Name], "não consegui ler: " & r[Error][Message]}}) else r[Value]),
+    Resultado = Table.Combine(Lidos)
+in
+    Table.TransformColumnTypes(Resultado, {{"Competência", type date}, {"Quantidade", type number}})

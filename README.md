@@ -110,6 +110,17 @@ Ficam fora e vão para o LOG: categorias que a Principal só rateia (ex.: combus
 
 Linha sem cliente numa categoria lida por cliente **não chega à Principal** (nem pela parte INDIRETO nem pelo "resto da A01"), por isso é o que a operação precisa identificar.
 
+## % MO UNIDADE: quadro × salário (v17)
+
+Padrão das 12 unidades para o % de PESSOAS da Principal (que rateia CSP - Pessoas, PPR e o que for × PESSOAS):
+
+- **% do cliente** = soma de (pessoas do cargo no cliente × salário médio do cargo) ÷ total do mês. Pessoas **INDIRETO** (supervisão, apoio) ficam fora da conta, ou seja, seguem o % dos diretos.
+- **Quadro**: consulta `11_QUADRO_MO` (tabela `QUADRO_MO` da Base) lê a pasta do parâmetro `Pasta do quadro MO`. Layout: `Unidade | Competência | Cliente | Cargo | Quantidade` (tabela `QUADRO` ou 1ª aba; sem nome nem matrícula). Arquivo fora do layout vira aviso no LOG, não trava a rodada. Quando os arquivos da operação forem padronizados, só a consulta muda.
+- **Salários**: aba `MO_SALARIOS` da Base (a macro cria vazia): `T_REGIAO` (Unidade | Região) e `T_SALARIO_CARGO` (Região | Cargo | Salário médio). Região vazia vale para quem não tem o cargo na sua região. Cargo sem salário no mês: aquele mês da unidade vai só pela quantidade de pessoas (ATENÇÃO no LOG).
+- **No BC**: tabela `T_MOP` (aba % MO UNIDADE: `CHAVE | COMPETENCIA | CLIENTE | DATA | NOME | %`). A macro troca as linhas dos meses que podem mudar e que têm quadro; mês sem quadro e sem linhas repete o último mês (ATENÇÃO no LOG). Cliente do quadro fora do NOMES_SAP vai para o LOG (ficaria `??`). Unidade sem quadro na Base: nada muda.
+- Parâmetros: `% MO: criar a aba nos BCs sem T_MOP` (NÃO; Barueri e Salvador não têm) e `% MO: Principal usa o T_MOP a partir de (AAAA.MM)` (vazio = não mexe). Com um mês, nos BCs com quadro a coluna PESSOAS vira `SE(COMPETENCIA >= mês; SOMASE(T_MOP); fórmula antiga)`: os meses anteriores não mudam. BC que já lê o T_MOP fica como está.
+- Etapa `% MO UNIDADE` na lista de `Abas que a macro atualiza`.
+
 ## Encoding
 
 Os `.bas` estão em Windows-1252 com CRLF: importe pelo editor do VBA (*Arquivo > Importar arquivo*), não copie e cole. As consultas `.txt` estão em UTF-8: cole no Editor Avançado do Power Query.
