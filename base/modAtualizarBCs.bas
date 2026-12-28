@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -56,6 +56,7 @@ Private mQuadroUnid As String         ' ";unidade;" com quadro na Base
 Private mMOPrincDe As Long            ' 1º dia do mês em que PESSOAS da Principal passa a ler o T_MOP (0 = não mexe)
 Private mMOCriar As Boolean           ' criar aba/T_MOP nos BCs que não têm
 Private mCliNovos As Boolean          ' incluir na Principal os clientes com receita e sem linha (v18)
+Private mPreencherAnt As Boolean      ' preencher conta/mês anterior que falta no BC (v18.2; padrão NÃO)
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -146,6 +147,7 @@ Public Sub AtualizarBCs()
     mLiberadas = LerLiberadas()
     mPrincipal = (Left$(UCase$(Trim$(ParamValor("Preencher clientes na Principal"))), 1) <> "N")    ' vazio ou SIM = preenche
     mCliNovos = (Left$(UCase$(Trim$(ParamValor("Principal: incluir clientes novos com receita"))), 1) <> "N")
+    mPreencherAnt = (Left$(UCase$(Trim$(ParamValor("Preencher meses anteriores que faltam no BC"))), 1) = "S")
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
     AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo das consultas (s): " & mTempoBase
@@ -486,6 +488,7 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
     Dim fechBC As New Collection, fechPl As New Collection, chFech As New Collection, nFechDif As Long
     Dim clsS() As Long, usadas As New Collection, mesesBC As New Collection, nunca As New Collection, chNunca As New Collection
     Dim nCand As Long, nMesFalt As Long, mesFalt As New Collection, ch As Variant
+    Dim mesSemConta As New Collection, faltPl As New Collection, chFalt As New Collection, compTxt As String
     Dim totPl As New Collection, chavesPl As New Collection, mk As String, somaO As Double, somaN As Double, a As Variant, nMesIg As Long
 
     Set lo = AcharTabela(wb, nomeTab)
@@ -575,13 +578,16 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
             If ContaNaLista(conta, contas) Then
                 GuardarSeNovo usadas, conta, True
                 GuardarSeNovo mesesBC, conta & "|" & ChaveComp(vOld(i, tIdx(P_COMP))), True
+            ElseIf Trim$(conta) = "" Then
+                GuardarSeNovo mesSemConta, CStr(ChaveComp(vOld(i, tIdx(P_COMP)))), True     ' linha lançada sem Código Conta
             End If
         End If
     Next i
     ' filtra as linhas do Plano:
     '  - conta que nunca apareceu nesta aba do BC: ignora (ex.: combustível onde não é custo direto; não vale para a ROL)
     '  - mês fechado que o BC JÁ TEM: não mexe (só aviso no LOG)
-    '  - mês fechado que o BC NÃO tem: entra (mês faltando)
+    '  - mês fechado que o BC NÃO tem: só entra com o parâmetro "Preencher meses anteriores que faltam no BC" = SIM
+    '    e se o BC não tem, naquele mês, linhas sem Código Conta (podem ser estes mesmos lançamentos; v18.2)
     nCand = nS: nS = 0
     For i = 1 To nCand
         conta = ContaDaLinha(vS, idxS(i), sIdx)
@@ -590,6 +596,8 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
             Somar nunca, chNunca, conta, NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
         ElseIf clsS(i) = -1 And Existe(mesesBC, mk) Then
             Somar fechPl, chFech, mk, NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
+        ElseIf clsS(i) = -1 And (Not mPreencherAnt Or Existe(mesSemConta, CStr(ChaveComp(vS(idxS(i), sIdx(P_COMP)))))) Then
+            Somar faltPl, chFalt, mk, NumOuZero(vS(idxS(i), sIdx(P_VALOR)))
         Else
             If clsS(i) = -1 Then GuardarSeNovo mesFalt, mk, True
             nS = nS + 1: idxS(nS) = idxS(i)
@@ -798,6 +806,16 @@ Private Function ProcessarTabela(wb As Workbook, nomeTab As String, rotulo As St
         AddLog unidade, rotulo, CStr(ch), Empty, 0, 0, a(0), a(1), "Conta nunca usada nesta aba do BC: " & a(0) & " linha(s) do Plano ignoradas"
     Next ch
     If chNunca.Count > 0 Then resumo = resumo & "; " & chNunca.Count & " conta(s) ignorada(s) por nunca terem sido usadas neste BC"
+    For Each ch In chFalt
+        a = faltPl(CStr(ch))
+        compTxt = Mid$(CStr(ch), InStr(CStr(ch), "|") + 1)
+        mk = compTxt
+        If IsNumeric(compTxt) Then mk = Format$(CDate(CLng(compTxt)), "yyyy.mm")
+        AddLog unidade, rotulo, Left$(CStr(ch), InStr(CStr(ch), "|") - 1), Empty, 0, 0, a(0), a(1), _
+               "AVISO: mês anterior (" & mk & ") em que o BC não tem esta conta e o Plano tem: NÃO preenchido" & _
+               IIf(Existe(mesSemConta, compTxt), " (o BC tem linhas sem Código Conta nesse mês: podem ser estes lançamentos)", " (parâmetro 'Preencher meses anteriores que faltam no BC' = NÃO)")
+    Next ch
+    If chFalt.Count > 0 Then resumo = resumo & "; AVISO: " & chFalt.Count & " conta(s)/mês(es) anteriores que faltam no BC não foram preenchidos (ver LOG)"
     nMesFalt = mesFalt.Count
     If nMesFalt > 0 Then resumo = resumo & "; " & nMesFalt & " conta(s)/mês(es) anteriores que faltavam no BC foram preenchidos"
     If nFechDif > 0 Then resumo = resumo & "; AVISO: " & nFechDif & " conta(s)/mês(es) antes de " & mIniTxt & " diferem do Plano (não mexidos, ver LOG)"
@@ -3413,6 +3431,7 @@ Private Sub GarantirParametros()
     CriarParamSeFaltar "BC de partida (modo CÓPIA)", "ORIGINAL", "ORIGINAL = parte do BC da pasta do mês. ÚLTIMA CÓPIA = parte da cópia de trabalho <BC>_ATUALIZADO da pasta de saída, com o que já foi preenchido nela"
     CriarParamSeFaltar "PECLD: só Exercício do ano do BC", "NÃO", "NÃO = traz também documentos de anos anteriores ainda provisionados (como o contábil). SIM = só documentos do ano"
     CriarParamSeFaltar "Preencher clientes na Principal", "SIM", "SIM = inclui na Principal os meses que faltam, com os clientes do último mês"
+    CriarParamSeFaltar "Preencher meses anteriores que faltam no BC", "NÃO", "NÃO = meses antes de 'Atualizar a partir de' nunca mudam (conta/mês que o Plano tem e o BC não tem só vai para o LOG). SIM = preenche, exceto em mês com linhas sem Código Conta"
     CriarParamSeFaltar "Principal: incluir clientes novos com receita", "SIM", "SIM = cliente com receita bruta (ROL) num mês que pode mudar e sem linha na Principal ganha uma linha (cópia de outro cliente do mês). Receita sem cliente vai para o LOG"
     CriarParamSeFaltar "Pasta da ocupação (Power BI)", "", "exports do Power BI (1 por unidade e mês); aceita {AAAA.MM}; vazio = não preenche a OCUPAÇÃO"
     CriarParamSeFaltar "Exportar C_DIRETOS para operação", "NÃO", "SIM = gera um arquivo da C_Diretos por BC para a operação identificar os clientes"

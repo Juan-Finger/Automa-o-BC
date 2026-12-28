@@ -68,7 +68,7 @@ Para cada BC marcado (`Atualizar = SIM`) e cada tabela (OUTRAS RECEITAS `T_Outra
 1. Competências:
    - **mês do BC** (e, se informado, de "Atualizar a partir de" em diante): concilia;
    - **meses anteriores que o BC já tem**: não mexe; se o total diferir do Plano, AVISO no LOG;
-   - **meses anteriores que faltam no BC** (conta sem nenhuma linha naquele mês): preenche;
+   - **meses anteriores que faltam no BC** (conta sem nenhuma linha naquele mês): só preenche com `Preencher meses anteriores que faltam no BC` = `SIM` (padrão `NÃO`: vai só para o LOG). Mesmo com SIM, não preenche mês em que o BC tem linhas sem Código Conta (podem ser os mesmos lançamentos, digitados sem a conta) — v18.2;
    - depois do mês do BC: fica de fora.
    Conta que **nunca apareceu** naquela aba do BC (ex.: combustível onde não é custo direto) é ignorada e listada no LOG (não vale para a ROL).
 2. **Total do mês primeiro:** se o total da conta no mês já bate com o Plano (±0,05), o mês fica exatamente como está no BC (o BC costuma juntar documentos por cliente / ratear).
