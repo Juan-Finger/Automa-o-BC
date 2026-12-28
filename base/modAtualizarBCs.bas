@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -15,8 +15,9 @@ Private Const TOL As Double = 0.05
 ' Linhas de outras contas, abas, fórmulas e tabelas dinâmicas não são tocadas.
 ' Principal (v13): só inclui os meses que faltam, copiando as linhas de clientes do último mês.
 '
-' Modo CÓPIA (padrão): o BC original não é alterado; grava <nome>_ATUALIZADO_<data>.xlsx
-' na pasta de saída. Modo ORIGINAL: copia o BC para a pasta de saída (backup) e salva por cima.
+' Modo CÓPIA (padrão): o BC original não é alterado; mantém UMA cópia de trabalho por BC na pasta
+' de saída, <nome com o AAMM do mês>_ATUALIZADO.xlsx (v16). A versão anterior vai para _versoes
+' (guarda as últimas N). Modo ORIGINAL: copia o BC para a pasta de saída (backup) e salva por cima.
 ' Só usa recursos do próprio Excel/VBA (sem Shell, sem ADODB, sem CreateObject).
 '==========================================================================================
 
@@ -43,7 +44,9 @@ Private mPrincipal As Boolean         ' incluir na Principal (RESULT_novo) os me
 Private mOcup As Collection           ' ocupação do Power BI: chave "unidade|mês" -> Array(nomes, valores, n, arquivo, data)
 Private mOcupUnid As String           ' ";unidade;" das unidades com ocupação lida
 Private mAbas As String               ' ";pecld;c_diretos;" = só essas abas; "" = todas
-Private mUltCopia As Boolean          ' modo CÓPIA: partir da última cópia _ATUALIZADO_ da pasta de saída
+Private mUltCopia As Boolean          ' modo CÓPIA: partir da cópia de trabalho (o que já foi preenchido nela fica)
+Private mVersoes As Long              ' versões anteriores da cópia de trabalho guardadas em _versoes
+Private mExpSoPend As Boolean         ' exportar para a operação só o que falta identificar (v16)
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -98,12 +101,13 @@ Public Sub AtualizarBCs()
     GarantirParametros
     mAbas = LerAbas()
     mUltCopia = (mModo = "CÓPIA" And Left$(Norm(ParamValor("BC de partida (modo CÓPIA)")), 6) = "ultima")
+    mVersoes = LerVersoes()
     mExportar = False                         ' lido de novo do parâmetro a cada rodada
     If Not DefinirExportacao() Then Exit Sub
     If MsgBox("Atualizar " & nSel & " BC(s) com os dados deste arquivo?" & vbLf & vbLf & _
-              IIf(mExportar, "Exporta a C_DIRETOS de " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & " para a operação em:" & vbLf & mPastaExp & vbLf & vbLf, "") & _
-              "Modo: " & mModo & IIf(mModo = "CÓPIA", " (os BCs originais não são alterados)", " (backup antes de salvar por cima)") & vbLf & _
-              IIf(mUltCopia, "Parte da ÚLTIMA CÓPIA _ATUALIZADO_ de cada BC na pasta de saída (o que você já preencheu nela fica)" & vbLf, "") & _
+              IIf(mExportar, "Exporta a C_DIRETOS de " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & IIf(mExpSoPend, " (só o que falta identificar)", " (todas as linhas)") & " para a operação em:" & vbLf & mPastaExp & vbLf & vbLf, "") & _
+              "Modo: " & mModo & IIf(mModo = "CÓPIA", " (os BCs originais não são alterados; 1 cópia de trabalho por BC, <BC>_ATUALIZADO, e as " & mVersoes & " versões anteriores em _versoes)", " (backup antes de salvar por cima)") & vbLf & _
+              IIf(mModo = "CÓPIA", IIf(mUltCopia, "Parte da CÓPIA DE TRABALHO de cada BC (o que você já preencheu nela fica)", "Parte do BC ORIGINAL da pasta do mês (a cópia de trabalho atual vai para _versoes)") & vbLf, "") & _
               "Abas que podem mudar: " & AbasTxt() & vbLf & _
               IIf(mPastaBCs <> "", "BCs do mês " & mMes & IIf(mMesAuto, " (pasta mais recente)", "") & ":" & vbLf & mPastaBCs & vbLf, "") & _
               IIf(mIniTxt <> "", "Meses que podem mudar: " & IIf(mIniTxt = mMes, "só " & mMes, "de " & mIniTxt & " a " & mMes) & " (anteriores ficam como estão)" & vbLf, "") & _
@@ -268,7 +272,7 @@ Private Function AtualizarUmBC(unidade As String, ByVal caminho As String, loOR 
     Dim nPivErro As Long, msgErro As String
     Dim wbAberto As Workbook, usarAberto As Boolean
     Dim falhaFontes As String, errAntes As Collection, errDepois As Collection, avisoErros As String
-    Dim pc As PivotCache, t As Single, tempos As String
+    Dim pc As PivotCache, t As Single, tempos As String, trab As String, versao As String
 
     If caminho = "" Or Dir$(caminho) = "" Then
         AtualizarUmBC = "ARQUIVO NÃO ENCONTRADO: confira o caminho na coluna Arquivo do BC"
@@ -276,16 +280,32 @@ Private Function AtualizarUmBC(unidade As String, ByVal caminho As String, loOR 
         Exit Function
     End If
     nomeArq = Mid$(caminho, InStrRev(caminho, "\") + 1)
-    If mUltCopia Then
-        destino = UltimaCopia(nomeArq)
-        If destino <> "" Then
-            caminho = destino
-            resumo = "partiu de " & Mid$(destino, InStrRev(destino, "\") + 1) & " | "
-            AddLog unidade, "", "", Empty, 0, 0, 0, 0, "BC de partida: última cópia " & destino
-        Else
-            resumo = "sem cópia _ATUALIZADO_ na pasta de saída: partiu do original | "
+    If mModo = "CÓPIA" Then
+        trab = mPastaSaida & NomeTrabalho(nomeArq)
+        If LCase$(trab) = LCase$(caminho) Then
+            AtualizarUmBC = "A PASTA DE SAÍDA É A MESMA DO BC: troque 'Pasta de saída' na PARAMETROS"
+            Exit Function
         End If
-        destino = ""
+        If Not ArquivoAberto(trab) Is Nothing Then
+            AtualizarUmBC = "A CÓPIA DE TRABALHO ESTÁ ABERTA (" & NomeTrabalho(nomeArq) & "): salve, feche e rode de novo"
+            Exit Function
+        End If
+        If mUltCopia Then
+            If Dir$(trab) <> "" Then
+                resumo = "partiu da cópia de trabalho | "
+                AddLog unidade, "", "", Empty, 0, 0, 0, 0, "BC de partida: cópia de trabalho " & trab
+            Else
+                destino = UltimaCopia(nomeArq)          ' cópias antigas <BC>_ATUALIZADO_<data> (até a v15)
+                If destino <> "" Then
+                    caminho = destino
+                    resumo = "partiu de " & Mid$(destino, InStrRev(destino, "\") + 1) & " | "
+                    AddLog unidade, "", "", Empty, 0, 0, 0, 0, "BC de partida: cópia antiga " & destino
+                Else
+                    resumo = "sem cópia de trabalho na pasta de saída: partiu do original | "
+                End If
+                destino = ""
+            End If
+        End If
     End If
     Set wbAberto = ArquivoAberto(caminho)
     If Not wbAberto Is Nothing Then
@@ -306,12 +326,13 @@ Private Function AtualizarUmBC(unidade As String, ByVal caminho As String, loOR 
     DefinirLimiteComp
     t = Timer
     If mModo = "CÓPIA" Then
-        ' trabalha direto na cópia: o BC original nunca é aberto para edição
-        destino = mPastaSaida & SemExtensao(nomeArq) & "_ATUALIZADO_" & mCarimbo & Extensao(nomeArq)
-        If LCase$(destino) = LCase$(caminho) Then
-            AtualizarUmBC = "A CÓPIA DE PARTIDA TEM O MESMO NOME DA NOVA (rodou 2 vezes no mesmo minuto): espere 1 minuto e rode de novo"
-            Exit Function
+        ' trabalha direto na cópia de trabalho: o BC original nunca é aberto para edição.
+        ' A cópia de trabalho atual vai antes para _versoes (e é dela que parte no modo ÚLTIMA CÓPIA).
+        If Dir$(trab) <> "" Then
+            versao = GuardarVersao(trab)
+            If mUltCopia Then caminho = versao: Set wbAberto = Nothing
         End If
+        destino = trab
         If wbAberto Is Nothing Then
             FileCopy caminho, destino
         Else
@@ -405,11 +426,14 @@ Erro:
 Fechar:
     On Error Resume Next
     If Not wb Is Nothing And Not usarAberto Then wb.Close SaveChanges:=False
-    If mModo = "CÓPIA" And destino <> "" Then Kill destino   ' cópia incompleta não fica na pasta
+    If mModo = "CÓPIA" And destino <> "" Then
+        Kill destino                                       ' cópia incompleta não fica na pasta
+        If versao <> "" Then Name versao As destino         ' e a cópia de trabalho anterior volta
+    End If
     If usarAberto Then
         AtualizarUmBC = "ERRO: " & msgErro & " (o BC aberto pode ter ficado pela metade: feche SEM salvar; o backup está na pasta de saída)"
     Else
-        AtualizarUmBC = "ERRO: " & msgErro & " (nada foi salvo neste BC)"
+        AtualizarUmBC = "ERRO: " & msgErro & " (nada foi salvo neste BC" & IIf(versao <> "", "; a cópia de trabalho anterior foi mantida", "") & ")"
     End If
     AddLog unidade, "", "", Empty, 0, 0, 0, 0, "ERRO: " & msgErro
 End Function
@@ -1717,8 +1741,8 @@ End Function
 
 '------------------------------------------------------------------------------------------
 ' Exporta a C_Diretos de cada BC marcado (Atualizar = SIM) SEM atualizar nada: abre o BC só leitura.
-' Use quando os BCs já estão atualizados (modo ORIGINAL ou atualizados à mão). No modo CÓPIA,
-' prefira "Exportar C_DIRETOS para operação" = SIM na AtualizarBCs: ela exporta do _ATUALIZADO_.
+' Use quando os BCs já estão atualizados. No modo CÓPIA lê a cópia de trabalho <BC>_ATUALIZADO
+' (sem ela, o BC original).
 Public Sub ExportarCDiretos()
     Dim loBCS As ListObject, i As Long, unidade As String, caminho As String, wb As Workbook, jaAberto As Boolean
     Dim cU As Long, cArq As Long, cAtu As Long, msg As String, calcAnt As XlCalculation, n As Long
@@ -1732,7 +1756,10 @@ Public Sub ExportarCDiretos()
     mPastaSaida = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de saída (cópias e backups)"))))
     If mPastaSaida = "" Then mPastaSaida = ThisWorkbook.Path & "\BCs_atualizados"
     If Right$(mPastaSaida, 1) <> "\" Then mPastaSaida = mPastaSaida & "\"
+    mModo = UCase$(Trim$(ParamValor("Modo de gravação")))
+    If mModo <> "ORIGINAL" Then mModo = "CÓPIA"
     DefinirLimiteComp
+    GarantirParametros
     mExportar = True
     If Not DefinirExportacao() Then Exit Sub
     If MsgBox("Exportar a C_DIRETOS de " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & _
@@ -1748,6 +1775,9 @@ Public Sub ExportarCDiretos()
         If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then
             unidade = Trim$(Txt(loBCS.DataBodyRange.Cells(i, cU).Value))
             caminho = ResolverArquivo(MontarCaminho(Txt(loBCS.DataBodyRange.Cells(i, cArq).Value)))
+            If mModo = "CÓPIA" And caminho <> "" Then
+                If Dir$(mPastaSaida & NomeTrabalho(Mid$(caminho, InStrRev(caminho, "\") + 1))) <> "" Then caminho = mPastaSaida & NomeTrabalho(Mid$(caminho, InStrRev(caminho, "\") + 1))
+            End If
             Application.StatusBar = "Exportando " & unidade & "..."
             If caminho = "" Or Dir$(caminho) = "" Then
                 msg = msg & unidade & ": arquivo do BC não encontrado" & vbLf
@@ -1783,6 +1813,7 @@ Private Function DefinirExportacao() As Boolean
     If Not mExportar Then mExportar = (UCase$(Trim$(ParamValor("Exportar C_DIRETOS para operação"))) = "SIM")
     DefinirExportacao = True
     If Not mExportar Then Exit Function
+    mExpSoPend = (Left$(UCase$(Trim$(ParamValor("C_DIRETOS para operação: só o que falta identificar"))), 1) <> "N")   ' vazio ou SIM
     ini = NormMes(ParamValor("Exportar a partir de (AAAA.MM)"))
     If ini = "" Then ini = mMes
     If Len(ini) <> 7 Or mLimComp = 0 Then
@@ -1804,12 +1835,23 @@ Private Function DefinirExportacao() As Boolean
 End Function
 
 ' grava "<UNIDADE> - C_DIRETOS <AAAA.MM>[ a <AAAA.MM>].xlsx" só com valores das linhas da C_Diretos do BC
-' nos meses pedidos; NOME (cliente) em branco fica amarelo para a operação preencher; totais por mês no fim
+' nos meses pedidos; NOME (cliente) em branco fica amarelo para a operação preencher; totais por mês no fim.
+' v16 (parâmetro "C_DIRETOS para operação: só o que falta identificar" = SIM): vão só as linhas que
+'   - estão sem NOME e cujo CLIENTE a fórmula do BC não achou (nem pelo fornecedor/centro de custo) e
+'   - têm categoria (CSP - VARIAVEL) que a Principal soma POR CLIENTE (lido das fórmulas da Principal)
+'   + as outras linhas do mesmo documento (a volta troca o documento inteiro).
+' Ficam fora (e vão para o LOG): categorias que a Principal só rateia (o cliente não muda nada),
+' e o que é do FP&A: categoria sem mapeamento (#N/D), NOME que não está no NOMES, cliente fora da Principal.
 Private Function ExportarCDiretosDoBC(wb As Workbook, unidade As String) As String
     Dim lo As ListObject, nb As Workbook, ws As Worksheet, v As Variant, saida() As Variant, col() As Variant
-    Dim n As Long, ncol As Long, i As Long, j As Long, k As Long, cComp As Long, cVal As Long, jNome As Long
+    Dim n As Long, ncol As Long, i As Long, j As Long, cComp As Long, cVal As Long, jNome As Long
     Dim m As Long, r As Long, nVazio As Long, arq As String, rng As Range, ehTxt As Boolean, x As Variant
     Dim lt As ListObject, letraV As String, letraC As String
+    Dim cCli As Long, cCat As Long, cDoc As Long, cConta As Long, c01 As Long, cats As String, cat As String
+    Dim pend() As Boolean, vai() As Boolean, grupos As New Collection, ch As String, cli As String
+    Dim nomeVazio As Boolean, cliOk As Boolean, valor As Double, nPend As Long, vPend As Double, nJunto As Long
+    Dim nRat As Long, vRat As Double, nSemCat As Long, vSemCat As Double, nForaNomes As Long, vForaNomes As Double
+    Dim nForaPrinc As Long, vForaPrinc As Double, fora As String, fpa As String
 
     On Error GoTo FalhouExp                  ' erro aqui não derruba a atualização do BC
     Set lo = AcharTabela(wb, "C_Diretos")
@@ -1817,24 +1859,101 @@ Private Function ExportarCDiretosDoBC(wb As Workbook, unidade As String) As Stri
     cComp = IdxCol(lo, "Competência"): cVal = IdxCol(lo, "Valor")
     jNome = IdxCol(lo, "NOME"): If jNome = 0 Then jNome = IdxCol(lo, "NOME CLIENTE")
     If cComp * cVal = 0 Then ExportarCDiretosDoBC = "exportação: C_Diretos sem Competência/Valor. ": Exit Function
+    cCli = IdxCol(lo, "CLIENTE"): cCat = IdxCol(lo, "CSP - VARIAVEL"): cDoc = IdxCol(lo, "Documento")
+    cConta = IdxCol(lo, "Código Conta"): c01 = IdxCol(lo, "0 E 1")
+    If mExpSoPend And cCat > 0 Then cats = CategoriasPorCliente(wb, lo)
     ncol = lo.ListColumns.Count
+    arq = mPastaExp & unidade & " - C_DIRETOS " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & ".xlsx"
+
     If Not lo.DataBodyRange Is Nothing Then
         v = lo.DataBodyRange.Value
-        ReDim saida(1 To lo.ListRows.Count, 1 To ncol)
-        For i = 1 To lo.ListRows.Count
+        ReDim pend(1 To UBound(v, 1)): ReDim vai(1 To UBound(v, 1))
+        ' 1ª passada: o que falta identificar
+        For i = 1 To UBound(v, 1)
             m = PrimeiroDia(v(i, cComp))
             If m >= mExpIni And m < mLimComp Then
-                n = n + 1
-                For j = 1 To ncol
-                    x = v(i, j)
-                    If IsError(x) Then x = Empty      ' #N/D do CLIENTE com NOME em branco vira vazio
-                    saida(n, j) = x
-                Next j
-                If jNome > 0 Then
-                    If Trim$(Txt(saida(n, jNome))) = "" Then nVazio = nVazio + 1
+                If Not mExpSoPend Then
+                    pend(i) = True
+                Else
+                    valor = NumOuZero(v(i, cVal))
+                    nomeVazio = True
+                    If jNome > 0 Then nomeVazio = (Trim$(Txt(v(i, jNome))) = "")
+                    cliOk = False: cli = ""
+                    If cCli > 0 Then
+                        If Not IsError(v(i, cCli)) Then cli = Trim$(CStr(v(i, cCli)))
+                        cliOk = (cli <> "" And cli <> "??")
+                    Else
+                        cliOk = Not nomeVazio                 ' BC sem coluna CLIENTE: vale o NOME
+                    End If
+                    cat = ""
+                    If cCat > 0 Then
+                        If IsError(v(i, cCat)) Then cat = "#" Else cat = Norm(CStr(v(i, cCat)))
+                    End If
+                    If cliOk Then
+                        If c01 > 0 And UCase$(cli) <> "INDIRETO" Then
+                            If NumOuZero(v(i, c01)) = 1 Then nForaPrinc = nForaPrinc + 1: vForaPrinc = vForaPrinc + valor
+                        End If
+                    ElseIf Not nomeVazio Then
+                        nForaNomes = nForaNomes + 1: vForaNomes = vForaNomes + valor
+                    ElseIf cat = "#" Then
+                        nSemCat = nSemCat + 1: vSemCat = vSemCat + valor
+                    ElseIf cats <> "" And cat <> "" And InStr(cats, ";" & cat & ";") = 0 Then
+                        nRat = nRat + 1: vRat = vRat + valor
+                    Else
+                        pend(i) = True: nPend = nPend + 1: vPend = vPend + valor
+                    End If
                 End If
+                If pend(i) And cDoc > 0 Then GuardarSeNovo grupos, ChaveDoc(v, i, cDoc, cConta, m), True
             End If
         Next i
+        ' 2ª passada: as linhas pendentes e as outras do mesmo documento
+        For i = 1 To UBound(v, 1)
+            m = PrimeiroDia(v(i, cComp))
+            If m >= mExpIni And m < mLimComp Then
+                If pend(i) Then
+                    vai(i) = True
+                ElseIf cDoc > 0 Then
+                    If Existe(grupos, ChaveDoc(v, i, cDoc, cConta, m)) Then vai(i) = True: nJunto = nJunto + 1
+                End If
+            End If
+            If vai(i) Then n = n + 1
+        Next i
+        If n > 0 Then
+            ReDim saida(1 To n, 1 To ncol)
+            r = 0
+            For i = 1 To UBound(v, 1)
+                If vai(i) Then
+                    r = r + 1
+                    For j = 1 To ncol
+                        x = v(i, j)
+                        If IsError(x) Then x = Empty      ' #N/D do CLIENTE com NOME em branco vira vazio
+                        saida(r, j) = x
+                    Next j
+                    If jNome > 0 Then
+                        If Trim$(Txt(saida(r, jNome))) = "" Then nVazio = nVazio + 1
+                    End If
+                End If
+            Next i
+        End If
+    End If
+
+    ' resumo do que ficou fora
+    If nRat > 0 Then fora = nRat & " linha(s) em categorias que a Principal só rateia (" & Format$(vRat, "#,##0.00") & ")"
+    If nSemCat > 0 Then fpa = fpa & "; " & nSemCat & " com CSP - VARIAVEL #N/D (" & Format$(vSemCat, "#,##0.00") & ")"
+    If nForaNomes > 0 Then fpa = fpa & "; " & nForaNomes & " com NOME que não está no NOMES (" & Format$(vForaNomes, "#,##0.00") & ")"
+    If nForaPrinc > 0 Then fpa = fpa & "; " & nForaPrinc & " com cliente que não está na Principal (" & Format$(vForaPrinc, "#,##0.00") & ")"
+    If fpa <> "" Then fpa = Mid$(fpa, 3)
+    If mExpSoPend And mNLog >= 0 Then
+        If cats = "" And cCat > 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "Exportação: não achei na Principal colunas que somam a C_Diretos por cliente; foram todas as linhas sem cliente"
+        If fora <> "" Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, nRat, vRat, "Não exportado (o cliente não muda a Principal): " & fora
+        If fpa <> "" Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, nSemCat + nForaNomes + nForaPrinc, vSemCat + vForaNomes + vForaPrinc, "ATENÇÃO FP&A (não vai para a operação; o valor não chega à Principal): " & fpa
+    End If
+
+    MoverAnterior arq                         ' arquivo anterior (talvez já preenchido) vai para _anteriores, nunca é apagado
+    If n = 0 And mExpSoPend Then
+        ExportarCDiretosDoBC = "nada a identificar pela operação" & IIf(fpa <> "", " (ATENÇÃO FP&A: " & fpa & ")", "") & ". "
+        If mNLog >= 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "Exportação para a operação: nada a identificar entre " & mExpIniTxt & " e " & mMes
+        Exit Function
     End If
 
     Set nb = Workbooks.Add(xlWBATWorksheet)
@@ -1889,12 +2008,26 @@ Private Function ExportarCDiretosDoBC(wb As Workbook, unidade As String) As Stri
         ws.Range("A2").Value = "Sem lançamentos na C_Diretos do BC entre " & mExpIniTxt & " e " & mMes & "."
     End If
     ws.Cells.Font.Name = "Arial"
-    arq = mPastaExp & unidade & " - C_DIRETOS " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes) & ".xlsx"
-    If Dir$(arq) <> "" Then Kill arq
+    If mExpSoPend Then
+        ' instruções numa 2ª aba (a volta lê só a 1ª)
+        Set ws = nb.Worksheets.Add(After:=nb.Worksheets(1))
+        ws.Name = "LEIA"
+        ws.Range("A1").Resize(6, 1).Value = Application.WorksheetFunction.Transpose(Array( _
+            unidade & " - custos diretos de " & IIf(mExpIniTxt = mMes, mMes, mExpIniTxt & " a " & mMes), _
+            "Preencha a coluna " & IIf(jNome > 0, lo.HeaderRowRange.Cells(1, IIf(jNome > 0, jNome, 1)).Value, "NOME") & " só nas linhas AMARELAS (" & nPend & " linha(s)), com o nome do cliente.", _
+            "Custo que não é de um cliente só: escreva INDIRETO (ele é rateado entre os clientes).", _
+            "Linha de vários clientes: copie a linha, mantenha o Documento e divida o Valor (a soma do documento não pode mudar).", _
+            "As linhas já preenchidas estão aqui só porque são do mesmo documento: não precisa mexer.", _
+            "Não mude Documento, Código Conta, Competência nem Valor das linhas que não dividir."))
+        ws.Range("A1").Font.Bold = True
+        ws.Cells.Font.Name = "Arial"
+        nb.Worksheets(1).Activate
+    End If
     nb.SaveAs Filename:=arq, FileFormat:=51        ' 51 = xlsx
     nb.Close SaveChanges:=False
-    ExportarCDiretosDoBC = "exportados " & n & " lançamentos para a operação" & IIf(nVazio > 0, " (" & nVazio & " com NOME em branco)", "") & ". "
-    If mNLog >= 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, n, 0, "Exportado para a operação: " & arq
+    ExportarCDiretosDoBC = "exportados " & n & " lançamentos para a operação" & IIf(mExpSoPend, " (" & nPend & " a identificar" & IIf(nJunto > 0, " + " & nJunto & " do mesmo documento", "") & ")", IIf(nVazio > 0, " (" & nVazio & " com NOME em branco)", "")) & _
+                           IIf(fpa <> "", " | ATENÇÃO FP&A: " & fpa, "") & ". "
+    If mNLog >= 0 Then AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, n, vPend, "Exportado para a operação: " & arq & IIf(mExpSoPend, " | a identificar: " & nPend & " linha(s), " & Format$(vPend, "#,##0.00") & IIf(nJunto > 0, " | +" & nJunto & " linha(s) já identificadas do mesmo documento", ""), "")
     Exit Function
 FalhouExp:
     ExportarCDiretosDoBC = "exportação para a operação FALHOU: " & Err.Description & ". "
@@ -1903,13 +2036,106 @@ FalhouExp:
     If Not nb Is Nothing Then nb.Close SaveChanges:=False
 End Function
 
+' documento + conta + mês: a volta da operação troca o grupo inteiro
+Private Function ChaveDoc(v As Variant, i As Long, cDoc As Long, cConta As Long, m As Long) As String
+    ChaveDoc = Txt(v(i, cDoc)) & "|" & m
+    If cConta > 0 Then ChaveDoc = ChaveDoc & "|" & Txt(v(i, cConta))
+End Function
+
+' categorias (cabeçalho da coluna da Principal) que a Principal soma POR CLIENTE na C_Diretos:
+' fórmula da 1ª linha com SOMASES(...;C_Diretos[CHAVE];<CHAVE desta linha>;...). Devolve ";cat1;cat2;" (Norm) ou ""
+Private Function CategoriasPorCliente(wb As Workbook, loCD As ListObject) As String
+    Dim lp As ListObject, j As Long, f As String, s As String, t As String
+    Set lp = AcharTabela(wb, "RESULT_novo")
+    If lp Is Nothing Then Exit Function
+    If lp.DataBodyRange Is Nothing Then Exit Function
+    t = LCase$(loCD.Name & "[CHAVE],")
+    For j = 1 To lp.ListColumns.Count
+        If lp.DataBodyRange.Cells(1, j).HasFormula Then
+            f = LCase$(Replace(Replace(Replace(lp.DataBodyRange.Cells(1, j).Formula, " ", ""), vbLf, ""), vbCr, ""))
+            If InStr(f, t & "[@chave]") > 0 Or InStr(f, t & "[@[chave]]") > 0 _
+               Or InStr(f, t & LCase$(lp.Name) & "[[#thisrow],[chave]]") > 0 Or InStr(f, t & LCase$(lp.Name) & "[@chave]") > 0 Then
+                s = s & ";" & Norm(CStr(lp.HeaderRowRange.Cells(1, j).Value))
+            End If
+        End If
+    Next j
+    If s <> "" Then CategoriasPorCliente = s & ";"
+End Function
+
+' arquivo para a operação que já existe: vai para <pasta>\_anteriores\<nome>_<data>.xlsx (pode estar preenchido)
+Private Sub MoverAnterior(arq As String)
+    Dim p As String, novo As String
+    If Dir$(arq) = "" Then Exit Sub
+    p = Left$(arq, InStrRev(arq, "\")) & "_anteriores\"
+    If Not CriarPasta(p) Then Err.Raise vbObjectError + 513, , "não consegui criar a pasta " & p
+    novo = p & SemExtensao(Mid$(arq, InStrRev(arq, "\") + 1)) & "_" & Format$(FileDateTime(arq), "yyyymmdd_hhnnss") & Extensao(arq)
+    If Dir$(novo) <> "" Then Kill novo
+    Name arq As novo
+End Sub
+
+' ---- cópia de trabalho do modo CÓPIA (v16) ----
+' "<nome do BC com o AAMM do mês>_ATUALIZADO.xlsx": CD ITAJAÍ 1 2610.xlsx no mês 2026.11 -> CD ITAJAÍ 1 2611_ATUALIZADO.xlsx
+Private Function NomeTrabalho(nomeArq As String) As String
+    Dim b As String, aamm As String
+    b = SemExtensao(nomeArq)
+    If Len(mMes) = 7 Then
+        aamm = Mid$(mMes, 3, 2) & Right$(mMes, 2)
+        If Right$(b, 5) Like " ####" Then b = Left$(b, Len(b) - 4) & aamm Else b = b & " " & aamm
+    End If
+    NomeTrabalho = b & "_ATUALIZADO" & Extensao(nomeArq)
+End Function
+
+' move a cópia de trabalho para <pasta de saída>\_versoes\<nome>_<data>.xlsx e apaga as versões além de mVersoes
+Private Function GuardarVersao(arq As String) As String
+    Dim pv As String, nome As String, novo As String
+    pv = mPastaSaida & "_versoes\"
+    If Not CriarPasta(pv) Then Err.Raise vbObjectError + 514, , "não consegui criar a pasta " & pv
+    nome = Mid$(arq, InStrRev(arq, "\") + 1)
+    novo = pv & SemExtensao(nome) & "_" & Format$(Now, "yyyymmdd_hhnnss") & Extensao(nome)
+    Name arq As novo
+    GuardarVersao = novo
+    LimparVersoes pv, SemExtensao(nome), Extensao(nome)
+End Function
+
+Private Sub LimparVersoes(pv As String, base As String, ext As String)
+    Dim f As String, lista() As String, n As Long, i As Long, j As Long, t As String
+    On Error Resume Next                      ' limpar versões nunca derruba a rodada
+    ReDim lista(1 To 1)
+    f = Dir$(pv & base & "_*" & ext)
+    Do While f <> ""
+        If Mid$(f, Len(base) + 2, 15) Like "########_######" Then
+            n = n + 1: ReDim Preserve lista(1 To n): lista(n) = f
+        End If
+        f = Dir$()
+    Loop
+    ' nome tem a data: ordem alfabética decrescente = mais nova primeiro
+    For i = 2 To n
+        t = lista(i): j = i - 1
+        Do While j >= 1
+            If lista(j) >= t Then Exit Do
+            lista(j + 1) = lista(j): j = j - 1
+        Loop
+        lista(j + 1) = t
+    Next i
+    For i = mVersoes + 1 To n
+        Kill pv & lista(i)
+    Next i
+End Sub
+
+Private Function LerVersoes() As Long
+    Dim s As String
+    s = Trim$(ParamValor("Versões guardadas (modo CÓPIA)"))
+    If IsNumeric(s) And s <> "" Then LerVersoes = CLng(s)
+    If LerVersoes < 1 Then LerVersoes = 3
+End Function
+
 '------------------------------------------------------------------------------------------
 ' VOLTA DA OPERAÇÃO: lê "<UNIDADE> - C_DIRETOS *.xlsx" preenchidos pela operação e grava NOME
 ' (e o rateio, se a operação dividiu linhas) na C_Diretos do BC de cada unidade com Atualizar = SIM.
 ' Grupo = Documento + Código Conta + Competência:
 '   total do grupo igual no arquivo e no BC -> as linhas do BC são trocadas pelas do arquivo (se algo mudou)
 '   total diferente ou grupo que não está no BC -> nada muda, vai para o LOG
-' Onde grava: modo CÓPIA -> nova cópia <BC>_NOMES_<data> a partir do _ATUALIZADO_ mais recente (ou do original);
+' Onde grava: modo CÓPIA -> na cópia de trabalho <BC>_ATUALIZADO (a anterior vai para _versoes; sem ela, parte do original);
 '             modo ORIGINAL -> backup na pasta de saída e salva no próprio BC.
 Public Sub ImportarNomesOperacao()
     Dim loBCS As ListObject, i As Long, unidade As String, caminho As String, status As String
@@ -1931,6 +2157,8 @@ Public Sub ImportarNomesOperacao()
     If Right$(mPastaSaida, 1) <> "\" Then mPastaSaida = mPastaSaida & "\"
     If Not CriarPasta(mPastaSaida) Then MsgBox "Não consegui criar a pasta de saída:" & vbLf & mPastaSaida, vbCritical: Exit Sub
     DefinirLimiteComp
+    GarantirParametros
+    mVersoes = LerVersoes()
     mExportar = True
     If Not DefinirExportacao() Then Exit Sub
     pastaRet = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de retorno da operação"))))
@@ -1945,7 +2173,7 @@ Public Sub ImportarNomesOperacao()
     If nSel = 0 Then MsgBox "Nenhum BC com Atualizar = SIM na aba BCS.", vbExclamation: Exit Sub
     If MsgBox("Trazer o NOME preenchido pela operação para " & nSel & " BC(s)?" & vbLf & vbLf & _
               "Arquivos da operação: " & pastaRet & vbLf & _
-              "Modo: " & mModo & IIf(mModo = "CÓPIA", " (grava <BC>_NOMES_<data> na pasta de saída, a partir do _ATUALIZADO_ mais recente)", " (backup e salva no próprio BC)"), _
+              "Modo: " & mModo & IIf(mModo = "CÓPIA", " (grava na cópia de trabalho <BC>_ATUALIZADO; a anterior vai para _versoes)", " (backup e salva no próprio BC)"), _
               vbOKCancel + vbQuestion, "Importar nomes da operação") <> vbOK Then Exit Sub
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
@@ -1983,7 +2211,7 @@ End Sub
 Private Function ImportarNomesUmBC(unidade As String, caminho As String, pastaRet As String) As String
     Dim arqOp As String, f As String, dt As Date, dtMax As Date, nomeArq As String, base As String, destino As String
     Dim wbOp As Workbook, wb As Workbook, vOp As Variant, hOp As Variant, resumo As String, msgErro As String
-    Dim usarAberto As Boolean, wbAberto As Workbook, ok As Boolean, lt As ListObject
+    Dim usarAberto As Boolean, wbAberto As Workbook, ok As Boolean, lt As ListObject, versao As String
 
     ' arquivo da operação mais recente desta unidade
     f = Dir$(pastaRet & unidade & " - C_DIRETOS *.xlsx")
@@ -2021,9 +2249,14 @@ Private Function ImportarNomesUmBC(unidade As String, caminho As String, pastaRe
     nomeArq = Mid$(caminho, InStrRev(caminho, "\") + 1)
     Set wbAberto = ArquivoAberto(caminho)
     If mModo = "CÓPIA" Then
-        base = UltimoAtualizado(nomeArq)
-        If base = "" Then base = caminho
-        destino = mPastaSaida & SemExtensao(nomeArq) & "_NOMES_" & mCarimbo & Extensao(nomeArq)
+        destino = mPastaSaida & NomeTrabalho(nomeArq)
+        If Not ArquivoAberto(destino) Is Nothing Then ImportarNomesUmBC = "A CÓPIA DE TRABALHO ESTÁ ABERTA: salve, feche e rode de novo": Exit Function
+        If Dir$(destino) <> "" Then
+            versao = GuardarVersao(destino): base = versao
+        Else
+            base = UltimoAtualizado(nomeArq)           ' cópias antigas (até a v15)
+            If base = "" Then base = caminho
+        End If
         If ArquivoAberto(base) Is Nothing Then
             FileCopy base, destino
         Else
@@ -2058,7 +2291,10 @@ Erro:
     On Error Resume Next
     If Not wbOp Is Nothing Then wbOp.Close SaveChanges:=False
     If Not wb Is Nothing And Not usarAberto Then wb.Close SaveChanges:=False
-    If mModo = "CÓPIA" And destino <> "" Then Kill destino
+    If mModo = "CÓPIA" And destino <> "" Then
+        Kill destino
+        If versao <> "" Then Name versao As destino         ' a cópia de trabalho anterior volta
+    End If
     ImportarNomesUmBC = "ERRO: " & msgErro & IIf(usarAberto, " (feche o BC SEM salvar; o backup está na pasta de saída)", " (nada foi salvo neste BC)")
     AddLog unidade, "C_DIRETOS", "", Empty, 0, 0, 0, 0, "ERRO na volta da operação: " & msgErro
 End Function
@@ -2595,7 +2831,7 @@ End Sub
 Private Sub GarantirParametros()
     CriarParamSeFaltar "Contas liberadas sem histórico", "", "UNIDADE|conta; ... entram no BC mesmo sem histórico na aba (ex.: CD SALVADOR|41102111). *|conta = todas as unidades"
     CriarParamSeFaltar "Abas que a macro atualiza", "TODAS", "TODAS ou só algumas, separadas por ; (OUTRAS RECEITAS; C_DIRETOS; ROL; PECLD; PRINCIPAL; OCUPAÇÃO). As outras abas do BC ficam como estão"
-    CriarParamSeFaltar "BC de partida (modo CÓPIA)", "ORIGINAL", "ORIGINAL = parte do BC da pasta do mês. ÚLTIMA CÓPIA = parte da cópia _ATUALIZADO_ mais recente (salva por último) da pasta de saída, com o que já foi preenchido nela"
+    CriarParamSeFaltar "BC de partida (modo CÓPIA)", "ORIGINAL", "ORIGINAL = parte do BC da pasta do mês. ÚLTIMA CÓPIA = parte da cópia de trabalho <BC>_ATUALIZADO da pasta de saída, com o que já foi preenchido nela"
     CriarParamSeFaltar "PECLD: só Exercício do ano do BC", "NÃO", "NÃO = traz também documentos de anos anteriores ainda provisionados (como o contábil). SIM = só documentos do ano"
     CriarParamSeFaltar "Preencher clientes na Principal", "SIM", "SIM = inclui na Principal os meses que faltam, com os clientes do último mês"
     CriarParamSeFaltar "Pasta da ocupação (Power BI)", "", "exports do Power BI (1 por unidade e mês); aceita {AAAA.MM}; vazio = não preenche a OCUPAÇÃO"
@@ -2603,6 +2839,8 @@ Private Sub GarantirParametros()
     CriarParamSeFaltar "Exportar a partir de (AAAA.MM)", "", "1º mês do arquivo da operação; vazio = só o mês do BC"
     CriarParamSeFaltar "Pasta de exportação (operação)", "", "vazio = pasta de saída\Para_operacao; aceita {AAAA.MM}"
     CriarParamSeFaltar "Pasta de retorno da operação", "", "arquivos devolvidos pela operação (ImportarNomesOperacao); vazio = a mesma da exportação"
+    CriarParamSeFaltar "C_DIRETOS para operação: só o que falta identificar", "SIM", "SIM = só linhas sem cliente em categorias que a Principal soma por cliente (+ as outras linhas do mesmo documento). NÃO = todas as linhas do período"
+    CriarParamSeFaltar "Versões guardadas (modo CÓPIA)", "3", "quantas versões anteriores da cópia de trabalho de cada BC ficam em <pasta de saída>\_versoes (as mais antigas são apagadas)"
 End Sub
 
 Private Sub CriarParamSeFaltar(nome As String, valor As String, descricao As String)
@@ -2894,7 +3132,7 @@ Private Function ResolverArquivo(caminho As String) As String
     pasta = Left$(caminho, InStrRev(caminho, "\"))
     f = Dir$(caminho)
     Do While f <> ""
-        If Left$(f, 2) <> "~$" And InStr(UCase$(f), "_ATUALIZADO_") = 0 And InStr(UCase$(f), "_BACKUP_") = 0 Then
+        If Left$(f, 2) <> "~$" And InStr(UCase$(f), "_ATUALIZADO") = 0 And InStr(UCase$(f), "_BACKUP_") = 0 Then
             If melhor = "" Or FileDateTime(pasta & f) > dtMelhor Then melhor = pasta & f: dtMelhor = FileDateTime(pasta & f)
         End If
         f = Dir$()

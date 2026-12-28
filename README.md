@@ -8,7 +8,7 @@ Ferramentas para montar os arquivos de Business Control (BC) das unidades CD a p
 
 ```
 Plano (Chrome)            Base_Plano_CD.xlsx (Excel)                  BCs do mês
-botão "Baixar Plano BC" → pasta Plano_Exportacoes → Power Query → macro AtualizarBCs → cópias _ATUALIZADO_
+botão "Baixar Plano BC" → pasta Plano_Exportacoes → Power Query → macro AtualizarBCs → cópia de trabalho <BC>_ATUALIZADO
 ```
 
 1. **Plano:** com o Plano logado e a DRE aberta, clique no favorito *Baixar Plano BC*. Ele consulta e exporta cada conta e grava `plano_<conta>.csv` na pasta escolhida (no 1º uso o Chrome pede a pasta):
@@ -86,8 +86,29 @@ Tudo o que mudou vai para LOG_BC (por conta × mês, e cada documento diferente/
 ## Rodar de novo sem perder o que já foi preenchido
 
 - `Abas que a macro atualiza` (PARAMETROS): `TODAS` ou só algumas, separadas por `;` (`OUTRAS RECEITAS; C_DIRETOS; ROL; PECLD; PRINCIPAL; OCUPAÇÃO`). As outras abas do BC ficam como estão.
-- `BC de partida (modo CÓPIA)`: `ORIGINAL` (padrão) parte do BC da pasta do mês; `ÚLTIMA CÓPIA` parte da cópia `_ATUALIZADO_` salva por último na pasta de saída, com o que já foi preenchido nela.
+- `BC de partida (modo CÓPIA)`: `ORIGINAL` (padrão) parte do BC da pasta do mês; `ÚLTIMA CÓPIA` parte da cópia de trabalho, com o que já foi preenchido nela.
 - Nas abas que a macro mexe, mês e documento com o mesmo total ficam como estão (rateio e NOME preservados).
+
+## Cópia de trabalho (v16)
+
+No modo CÓPIA cada BC tem **uma** cópia na pasta de saída: `<nome do BC com o AAMM do mês>_ATUALIZADO.xlsx` (ex.: `CD ITAJAÍ 1 2610.xlsx` no mês 2026.11 → `CD ITAJAÍ 1 2611_ATUALIZADO.xlsx`).
+
+- A cada rodada (AtualizarBCs ou ImportarNomesOperacao) a cópia atual vai antes para `<pasta de saída>\_versoes\<nome>_<data_hora>.xlsx`; ficam as últimas `Versões guardadas (modo CÓPIA)` (padrão 3), as mais antigas são apagadas.
+- Se der erro no meio, a cópia incompleta é apagada e a anterior volta para o lugar.
+- A cópia de trabalho precisa estar **fechada** quando a macro roda.
+- Cópias antigas `<BC>_ATUALIZADO_<data>` e `<BC>_NOMES_<data>` (até a v15) não são mais criadas: na 1ª rodada com `ÚLTIMA CÓPIA` a macro parte da mais recente delas; depois podem ser apagadas.
+
+## Custos diretos para a operação (v16)
+
+Com `C_DIRETOS para operação: só o que falta identificar` = `SIM` (padrão), o arquivo `<UNIDADE> - C_DIRETOS <mês>.xlsx` leva só:
+
+- linhas sem NOME cujo CLIENTE a fórmula do BC não achou (nem pelo fornecedor ou centro de custo), **e**
+- cuja categoria (`CSP - VARIAVEL`) a Principal soma **por cliente** — lido das fórmulas da própria Principal de cada BC (coluna com `SOMASES(...;C_Diretos[CHAVE];<CHAVE da linha>;...)`), sem tabela para manter;
+- mais as outras linhas do mesmo documento (a volta troca o documento inteiro).
+
+Ficam fora e vão para o LOG: categorias que a Principal só rateia (ex.: combustível em Barueri e Joinville — o cliente não muda nada) e o que é do FP&A (categoria `#N/D`, NOME que não está no NOMES, cliente que não está na Principal). Sem nada a identificar, a unidade não recebe arquivo. Uma 2ª aba `LEIA` explica o preenchimento (INDIRETO, dividir linha). Arquivo anterior com o mesmo nome vai para `_anteriores` (nunca é apagado: pode já estar preenchido).
+
+Linha sem cliente numa categoria lida por cliente **não chega à Principal** (nem pela parte INDIRETO nem pelo "resto da A01"), por isso é o que a operação precisa identificar.
 
 ## Encoding
 
