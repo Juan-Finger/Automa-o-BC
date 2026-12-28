@@ -110,6 +110,18 @@ Ficam fora e vão para o LOG: categorias que a Principal só rateia (ex.: combus
 
 Linha sem cliente numa categoria lida por cliente **não chega à Principal** (nem pela parte INDIRETO nem pelo "resto da A01"), por isso é o que a operação precisa identificar.
 
+## Clientes novos na Principal (v18)
+
+Até a v17 a Principal só ganhava, nos meses novos, os clientes do mês anterior: cliente que começou a faturar não entrava e a receita dele não chegava à Principal.
+
+Com `Principal: incluir clientes novos com receita` = `SIM` (padrão), depois de incluir os meses a macro:
+
+- calcula a tabela da ROL e, para cada mês que pode mudar, soma a receita bruta (`TIPO` = ROB) por `CLIENTE`;
+- cliente com receita e sem linha na Principal no mês ganha uma linha, copiada da última linha de cliente do mês (fórmulas e formatos). Colunas digitadas iguais em todos os clientes do mês ficam; as que variam (ex.: CNPJ) ficam em branco;
+- receita com `CLIENTE` vazio, `0` ou `??` (NOME em branco ou fora do NOMES_SAP) vai para o LOG como ATENÇÃO, por Gerador.
+
+O cliente novo entra sem ocupação nem % de pessoas: confira a OCUPAÇÃO e o T_MOP/PESSOAS dele (o LOG avisa).
+
 ## % MO UNIDADE: quadro × salário (v17)
 
 Padrão das 12 unidades para o % de PESSOAS da Principal (que rateia CSP - Pessoas, PPR e o que for × PESSOAS):

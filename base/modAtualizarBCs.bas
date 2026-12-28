@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -55,6 +55,7 @@ Private mQMSemSal() As String, mQMInd() As Double, mQMN As Long
 Private mQuadroUnid As String         ' ";unidade;" com quadro na Base
 Private mMOPrincDe As Long            ' 1º dia do mês em que PESSOAS da Principal passa a ler o T_MOP (0 = não mexe)
 Private mMOCriar As Boolean           ' criar aba/T_MOP nos BCs que não têm
+Private mCliNovos As Boolean          ' incluir na Principal os clientes com receita e sem linha (v18)
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -144,6 +145,7 @@ Public Sub AtualizarBCs()
     contasROL = ContasDoDestino("ROL")
     mLiberadas = LerLiberadas()
     mPrincipal = (Left$(UCase$(Trim$(ParamValor("Preencher clientes na Principal"))), 1) <> "N")    ' vazio ou SIM = preenche
+    mCliNovos = (Left$(UCase$(Trim$(ParamValor("Principal: incluir clientes novos com receita"))), 1) <> "N")
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
     AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo das consultas (s): " & mTempoBase
@@ -381,6 +383,9 @@ Private Function AtualizarUmBC(unidade As String, ByVal caminho As String, loOR 
     End If
     If mPrincipal And AbaLigada("PRINCIPAL") Then
         If Not ProcessarPrincipal(wb, unidade, resumo) Then ok3 = False
+        If mCliNovos Then
+            If Not ClientesNovosPrincipal(wb, unidade, resumo) Then ok3 = False
+        End If
     End If
     If Not mOcup Is Nothing And AbaLigada("OCUPAÇÃO") Then
         If mOcup.Count > 0 Then
@@ -2090,6 +2095,173 @@ Private Sub MoverAnterior(arq As String)
 End Sub
 
 '------------------------------------------------------------------------------------------
+' CLIENTES NOVOS NA PRINCIPAL (v18): cliente com receita bruta (ROL, TIPO = ROB) num mês que pode mudar
+' e sem linha na Principal nesse mês entra na RESULT_novo, copiando uma linha de cliente do mesmo mês
+' (fórmulas e formatos). Colunas digitadas que mudam de cliente para cliente ficam em branco; as iguais
+' em todas as linhas de cliente do mês (ex.: unidade) são mantidas. Receita sem cliente (?? / 0 / vazio): LOG.
+Private Function ClientesNovosPrincipal(wb As Workbook, unidade As String, ByRef resumo As String) As Boolean
+    Dim lo As ListObject, lr As ListObject, v As Variant, fm As Variant, vComp As Variant, vCli As Variant
+    Dim cComp As Long, cCli As Long, rC As Long, rCli As Long, rT As Long, rV As Long, rG As Long
+    Dim i As Long, j As Long, c As Long, m As Long, k As String, cli As String, a As Double, n As Long, kk As Long
+    Dim naPrinc As New Collection, soma As New Collection, semCli As New Collection
+    Dim novM() As Long, novCli() As String, nNov As Long, semK() As String, nSem As Long
+    Dim addM() As Long, addCli() As String, addMod() As Long, addVal() As Double, nAdd As Long
+    Dim modelo As Long, ehCli As Boolean, uniforme As Boolean, hdrR As Range, rw As Range, tinhaTotais As Boolean
+    Dim txtNovos As String, vSem As Double, ws As Worksheet
+
+    ClientesNovosPrincipal = True
+    If mLimComp = 0 Or mIniComp = 0 Then Exit Function
+    Set lo = AcharTabela(wb, "RESULT_novo")
+    Set lr = AcharTabela(wb, "T_ROL|_RAZAO|_ROL")
+    If lo Is Nothing Or lr Is Nothing Then Exit Function
+    If lo.DataBodyRange Is Nothing Or lr.DataBodyRange Is Nothing Then Exit Function
+    cComp = IdxCol(lo, "COMPETENCIA"): cCli = IdxCol(lo, "CLIENTE")
+    rC = IdxCol(lr, "Competência"): rCli = IdxCol(lr, "CLIENTE"): rT = IdxCol(lr, "TIPO"): rV = IdxCol(lr, "Valor"): rG = IdxCol(lr, "Gerador")
+    If cComp * cCli * rC * rCli * rV = 0 Then Exit Function
+
+    ' CLIENTE/TIPO da ROL são fórmulas e a rodada está em cálculo manual: calcula só a tabela da ROL
+    On Error Resume Next
+    lr.DataBodyRange.Calculate
+    lr.DataBodyRange.Calculate
+    On Error GoTo 0
+
+    vComp = ColValores(lo, cComp): vCli = ColValores(lo, cCli)
+    n = lo.ListRows.Count
+    For i = 1 To n
+        m = PrimeiroDia(vComp(i, 1))
+        If m >= mIniComp And m < mLimComp And Not IsError(vCli(i, 1)) Then GuardarSeNovo naPrinc, m & "|" & LCase$(Trim$(Txt(vCli(i, 1)))), True
+    Next i
+
+    v = lr.DataBodyRange.Value
+    ReDim novM(1 To UBound(v, 1)): ReDim novCli(1 To UBound(v, 1)): ReDim semK(1 To UBound(v, 1))
+    For i = 1 To UBound(v, 1)
+        m = PrimeiroDia(v(i, rC))
+        If m >= mIniComp And m < mLimComp Then
+            If rT = 0 Then
+                k = "ROB"
+            Else
+                k = UCase$(Trim$(Txt(v(i, rT))))
+            End If
+            If k = "ROB" Then
+                a = NumOuZero(v(i, rV))
+                If IsError(v(i, rCli)) Then cli = "??" Else cli = Trim$(Txt(v(i, rCli)))
+                If cli = "" Or cli = "0" Or cli = "??" Or Left$(cli, 1) = "(" Then
+                    k = m & "|" & IIf(rG > 0, Trim$(Txt(v(i, IIf(rG > 0, rG, 1)))), "")
+                    If Not Existe(semCli, k) Then nSem = nSem + 1: semK(nSem) = k
+                    SomarEm semCli, k, a
+                ElseIf Not Existe(naPrinc, m & "|" & LCase$(cli)) Then
+                    k = m & "|" & LCase$(cli)
+                    If Not Existe(soma, k) Then nNov = nNov + 1: novM(nNov) = m: novCli(nNov) = cli
+                    SomarEm soma, k, a
+                End If
+            End If
+        End If
+    Next i
+
+    ' receita sem cliente: só avisa
+    For i = 1 To nSem
+        a = semCli(semK(i))
+        If Abs(a) > TOL Then
+            m = CLng(Left$(semK(i), InStr(semK(i), "|") - 1))
+            vSem = vSem + a
+            AddLog unidade, "PRINCIPAL", Mid$(semK(i), InStr(semK(i), "|") + 1), CDate(m), 0, 0, 0, a, _
+                   "ATENÇÃO receita sem cliente na ROL (NOME vazio ou fora do NOMES_SAP): não chega à Principal"
+        End If
+    Next i
+    If Abs(vSem) > TOL Then
+        ClientesNovosPrincipal = False
+        resumo = resumo & "Receita sem cliente na ROL: " & Format$(vSem, "#,##0.00") & " (ver LOG). "
+    End If
+    If nNov = 0 Then Exit Function
+
+    ' linha modelo de cada mês: a última linha de cliente do mês (não MULTILOG/OCIOSIDADE/INDIRETO)
+    ReDim addM(1 To nNov): ReDim addCli(1 To nNov): ReDim addMod(1 To nNov): ReDim addVal(1 To nNov)
+    For j = 1 To nNov
+        a = soma(novM(j) & "|" & LCase$(novCli(j)))
+        If Abs(a) > TOL Then
+            modelo = 0
+            For i = n To 1 Step -1
+                If PrimeiroDia(vComp(i, 1)) = novM(j) And Not IsError(vCli(i, 1)) Then
+                    If EhLinhaCliente(Txt(vCli(i, 1))) Then modelo = i: Exit For
+                End If
+            Next i
+            If modelo = 0 Then
+                AddLog unidade, "PRINCIPAL", novCli(j), CDate(novM(j)), 0, 0, 0, a, "Principal: cliente com receita e sem linha, mas o mês não tem linha de cliente para copiar; não incluído"
+                ClientesNovosPrincipal = False
+            Else
+                nAdd = nAdd + 1: addM(nAdd) = novM(j): addCli(nAdd) = novCli(j): addMod(nAdd) = modelo: addVal(nAdd) = a
+            End If
+        End If
+    Next j
+    If nAdd = 0 Then Exit Function
+
+    Set hdrR = lo.HeaderRowRange
+    tinhaTotais = lo.ShowTotals
+    If tinhaTotais Then lo.ShowTotals = False
+    If Application.WorksheetFunction.CountA(hdrR.Offset(n + 1).Resize(nAdd)) > 0 Then
+        If tinhaTotais Then lo.ShowTotals = True
+        resumo = resumo & "Principal: há conteúdo logo abaixo da RESULT_novo; " & nAdd & " cliente(s) novo(s) não incluído(s). "
+        AddLog unidade, "PRINCIPAL", "", Empty, 0, 0, 0, 0, "Principal: há conteúdo logo abaixo da RESULT_novo; clientes novos não incluídos"
+        ClientesNovosPrincipal = False
+        Exit Function
+    End If
+    fm = lo.DataBodyRange.Formula
+    Set ws = lo.Parent
+    LimparFiltros ws
+    lo.Resize hdrR.Resize(n + nAdd + 1)
+    For j = 1 To nAdd
+        kk = n + j
+        lo.DataBodyRange.Rows(addMod(j)).Copy Destination:=lo.DataBodyRange.Rows(kk)
+        Set rw = lo.DataBodyRange.Rows(kk)
+        For c = 1 To lo.ListColumns.Count
+            If c <> cComp And c <> cCli And Left$(CStr(fm(addMod(j), c)), 1) <> "=" And CStr(fm(addMod(j), c)) <> "" Then
+                ' digitado: mantém só se for igual em todas as linhas de cliente do mês
+                uniforme = True
+                For i = 1 To n
+                    If PrimeiroDia(vComp(i, 1)) = addM(j) And Not IsError(vCli(i, 1)) Then
+                        If EhLinhaCliente(Txt(vCli(i, 1))) Then
+                            If CStr(fm(i, c)) <> CStr(fm(addMod(j), c)) Then uniforme = False: Exit For
+                        End If
+                    End If
+                Next i
+                If Not uniforme Then rw.Cells(1, c).ClearContents
+            End If
+        Next c
+        rw.Cells(1, cCli).Value = addCli(j)
+        rw.Cells(1, cComp).Value = CDate(addM(j))
+        AddLog unidade, "PRINCIPAL", addCli(j), CDate(addM(j)), 0, 0, 0, addVal(j), _
+               "Principal: cliente novo incluído (tem receita no mês e não tinha linha). Conferir ocupação, % de pessoas e colunas digitadas"
+        txtNovos = txtNovos & IIf(txtNovos = "", "", ", ") & addCli(j) & " (" & Format$(CDate(addM(j)), "mm/yyyy") & ")"
+    Next j
+    If tinhaTotais Then lo.ShowTotals = True
+    resumo = resumo & "Principal: " & nAdd & " cliente(s) novo(s) com receita: " & txtNovos & ". "
+End Function
+
+Private Function EhLinhaCliente(cli As String) As Boolean
+    Dim s As String
+    s = Norm(cli)
+    EhLinhaCliente = Not (s = "" Or s = "multilog" Or s = "ociosidade" Or s = "indireto" Or s = "0" Or s = "??" Or Left$(s, 1) = "(")
+End Function
+
+' coluna de uma tabela como matriz (1 To n, 1 To 1), também com 1 linha
+Private Function ColValores(lo As ListObject, c As Long) As Variant
+    Dim x As Variant
+    If lo.ListRows.Count = 1 Then
+        ReDim x(1 To 1, 1 To 1)
+        x(1, 1) = lo.DataBodyRange.Cells(1, c).Value
+    Else
+        x = lo.ListColumns(c).DataBodyRange.Value
+    End If
+    ColValores = x
+End Function
+
+Private Sub SomarEm(col As Collection, chave As String, x As Double)
+    Dim a As Double
+    If Existe(col, chave) Then a = col(chave): col.Remove chave
+    col.Add a + x, chave
+End Sub
+
+'------------------------------------------------------------------------------------------
 ' % MO UNIDADE (v17): % de pessoas por cliente = quadro (pessoas por cargo e cliente) × salário médio do cargo.
 '  Base: QUADRO_MO (consulta da pasta "Pasta do quadro MO": Unidade | Competência | Cliente | Cargo | Quantidade)
 '        T_REGIAO (Unidade | Região) e T_SALARIO_CARGO (Região | Cargo | Salário médio), aba MO_SALARIOS.
@@ -3241,6 +3413,7 @@ Private Sub GarantirParametros()
     CriarParamSeFaltar "BC de partida (modo CÓPIA)", "ORIGINAL", "ORIGINAL = parte do BC da pasta do mês. ÚLTIMA CÓPIA = parte da cópia de trabalho <BC>_ATUALIZADO da pasta de saída, com o que já foi preenchido nela"
     CriarParamSeFaltar "PECLD: só Exercício do ano do BC", "NÃO", "NÃO = traz também documentos de anos anteriores ainda provisionados (como o contábil). SIM = só documentos do ano"
     CriarParamSeFaltar "Preencher clientes na Principal", "SIM", "SIM = inclui na Principal os meses que faltam, com os clientes do último mês"
+    CriarParamSeFaltar "Principal: incluir clientes novos com receita", "SIM", "SIM = cliente com receita bruta (ROL) num mês que pode mudar e sem linha na Principal ganha uma linha (cópia de outro cliente do mês). Receita sem cliente vai para o LOG"
     CriarParamSeFaltar "Pasta da ocupação (Power BI)", "", "exports do Power BI (1 por unidade e mês); aceita {AAAA.MM}; vazio = não preenche a OCUPAÇÃO"
     CriarParamSeFaltar "Exportar C_DIRETOS para operação", "NÃO", "SIM = gera um arquivo da C_Diretos por BC para a operação identificar os clientes"
     CriarParamSeFaltar "Exportar a partir de (AAAA.MM)", "", "1º mês do arquivo da operação; vazio = só o mês do BC"
