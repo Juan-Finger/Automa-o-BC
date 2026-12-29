@@ -133,6 +133,15 @@ Padrão das 12 unidades para o % de PESSOAS da Principal (que rateia CSP - Pesso
 - Parâmetros: `% MO: criar a aba nos BCs sem T_MOP` (NÃO; Barueri e Salvador não têm) e `% MO: Principal usa o T_MOP a partir de (AAAA.MM)` (vazio = não mexe). Com um mês, nos BCs com quadro a coluna PESSOAS vira `SE(COMPETENCIA >= mês; SOMASE(T_MOP); fórmula antiga)`: os meses anteriores não mudam. BC que já lê o T_MOP fica como está.
 - Etapa `% MO UNIDADE` na lista de `Abas que a macro atualiza`.
 
+## Conferência DRE × A01 (v20)
+
+O que falta para cada unidade bater com a A01, por linha da DRE e mês.
+
+- **Quando roda**: no fim de cada BC em `AtualizarBCs`, na volta da operação (`ImportarNomesOperacao`) e sozinha em **`ConferirBCs`** (BCs com Atualizar = SIM). `ConferirBCs` não muda nada: abre a cópia de trabalho só para leitura (BC já aberto: confere o que está na tela, com o que não foi salvo), recalcula na memória, confere e fecha sem salvar. Serve para conferir de novo depois de um ajuste feito à mão.
+- **Como confere**: para cada coluna da Principal ligada à A01 (linha 1 com o nº da linha da A01), menos os totais (coluna que só soma outras linhas), e cada mês até o mês do BC: A01 do mês × soma da coluna na Principal (o mesmo que a dinâmica da aba DRE atualizada). Diferença acima de `Conferência DRE × A01: tolerância (R$)` (padrão 1) entra no detalhe.
+- **Causa provável**, pela fórmula da coluna: lançamentos da C_DIRETOS / ROL com CHAVE fora da Principal (sem cliente); C_DIRETOS sem o valor da A01 (conta fora da aba); PESSOAS que não soma 100% no mês; rateio de ocupação ou de ROL que não soma 100%; PECLD; falta da linha MULTILOG; coluna `=0` com valor na A01 (classificação a rever com o FP&A).
+- **Na Base**: aba `CONFERENCIA` (tabela `T_CONF`, 1 linha por unidade: FECHADO / PENDENTE, linhas e valor da diferença no mês, meses anteriores com diferença, as 5 maiores diferenças com a causa) e aba `CONFERENCIA_DETALHE` (`T_CONF_DET`: unidade, mês, linha, rateio, A01, DRE, diferença, causa). Cada conferência troca só as linhas das unidades conferidas.
+
 ## Encoding
 
 Os `.bas` estão em Windows-1252 com CRLF: importe pelo editor do VBA (*Arquivo > Importar arquivo*), não copie e cole. As consultas `.txt` estão em UTF-8: cole no Editor Avançado do Power Query.

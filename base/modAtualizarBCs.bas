@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base; v20: conferência DRE × A01 por unidade, no fim da rodada, na volta da operação e avulsa em ConferirBCs)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -57,6 +57,11 @@ Private mMOPrincDe As Long            ' 1º dia do mês em que PESSOAS da Principa
 Private mMOCriar As Boolean           ' criar aba/T_MOP nos BCs que não têm
 Private mCliNovos As Boolean          ' incluir na Principal os clientes com receita e sem linha (v18)
 Private mPreencherAnt As Boolean      ' preencher conta/mês anterior que falta no BC (v18.2; padrão NÃO)
+Private mConfN As Long, mConf() As Variant   ' conferência DRE × A01 (v20): 1 linha por unidade
+Private mDetN As Long, mDet() As Variant     ' conferência: detalhe por unidade, mês e linha da DRE
+Private mConfTol As Double                   ' diferença mínima (R$) que aparece na conferência
+Private Const CAB_CONF As String = "Unidade|Situação|Mês do BC|Linhas com diferença no mês|Diferença no mês (A01 - DRE)|Meses anteriores com diferença|O que falta (maiores diferenças do mês)|Arquivo conferido|Conferido em"
+Private Const CAB_DET As String = "Unidade|Competência|Linha da DRE|Rateio|A01|DRE|Diferença (A01 - DRE)|Causa provável"
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -150,6 +155,7 @@ Public Sub AtualizarBCs()
     mPreencherAnt = (Left$(UCase$(Trim$(ParamValor("Preencher meses anteriores que faltam no BC"))), 1) = "S")
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
+    IniciarConferencia
     AddLog "BASE", "", "", Empty, 0, 0, 0, 0, "Tempo das consultas (s): " & mTempoBase
     Set mFontes = New Collection
     calcAnt = Application.Calculation
@@ -196,14 +202,465 @@ Limpeza:
     Application.DisplayAlerts = True
     Application.StatusBar = False
     GravarLog
+    GravarConferencia
     On Error GoTo 0
     ThisWorkbook.Worksheets("BCS").Activate
     MsgBox "Pronto em " & Format$((Timer - t0) / 60, "0.0") & " min" & IIf(tEsp > 5, " (" & Format$(tEsp / 60, "0.0") & " min parado na pergunta da EXCECOES)", "") & ". Veja a coluna Status na aba BCS e o detalhe por conta e mês na aba LOG_BC." & vbLf & _
+           "Conferência DRE × A01 de cada unidade (o que falta para bater): aba CONFERENCIA." & vbLf & _
            IIf(mModo = "CÓPIA", "Os arquivos atualizados estão em: " & mPastaSaida, "Backups em: " & mPastaSaida), vbInformation, "Atualizar BCs"
     Exit Sub
 Falhou:
     MsgBox "Erro inesperado: " & Err.Description, vbCritical
     Resume Limpeza
+End Sub
+
+'------------------------------------------------------------------------------------------
+' Conferência DRE × A01 (v20). Para cada linha da DRE (coluna da Principal ligada à A01, sem os totais) e cada mês
+' até o mês do BC: DRE = soma da coluna na Principal (o mesmo que a dinâmica da aba DRE atualizada) e A01 = o mês na A01.
+' Diferença (A01 - DRE) acima da tolerância vai para a aba CONFERENCIA_DETALHE com a causa provável; a aba CONFERENCIA
+' tem 1 linha por unidade (FECHADO / PENDENTE e o que falta). Só lê o BC. Roda no fim de cada BC em AtualizarBCs,
+' na volta da operação (ImportarNomesOperacao) e sozinha em ConferirBCs.
+Public Sub ConferirBCs()
+    Dim loBCS As ListObject, i As Long, nSel As Long, unidade As String, caminho As String, arq As String
+    Dim cU As Long, cArq As Long, cAtu As Long, calcAnt As XlCalculation, wb As Workbook, aberto As Boolean
+    Dim t0 As Single, txtU As String, lista As String
+
+    mAgora = Now
+    If Not PrepararPastaBase() Then Exit Sub
+    Set loBCS = AcharTabela(ThisWorkbook, "T_BCS")
+    If loBCS Is Nothing Then MsgBox "Não achei a tabela T_BCS (aba BCS).", vbCritical: Exit Sub
+    If loBCS.DataBodyRange Is Nothing Then MsgBox "A tabela T_BCS está vazia.", vbExclamation: Exit Sub
+    mModo = UCase$(Trim$(ParamValor("Modo de gravação")))
+    If mModo <> "ORIGINAL" Then mModo = "CÓPIA"
+    mPastaBCs = ResolverPastaBCs()
+    mPastaSaida = Absoluto(TrocarMarcadores(Trim$(ParamValor("Pasta de saída (cópias e backups)"))))
+    If mPastaSaida = "" Then mPastaSaida = ThisWorkbook.Path & "\BCs_atualizados"
+    If Right$(mPastaSaida, 1) <> "\" Then mPastaSaida = mPastaSaida & "\"
+    DefinirLimiteComp
+    GarantirParametros
+    cU = IdxCol(loBCS, "Unidade BC"): cArq = IdxCol(loBCS, "Arquivo do BC"): cAtu = IdxCol(loBCS, "Atualizar")
+    If cU * cArq * cAtu = 0 Then MsgBox "A tabela T_BCS precisa das colunas Unidade BC, Arquivo do BC e Atualizar.", vbCritical: Exit Sub
+    For i = 1 To loBCS.ListRows.Count
+        If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then nSel = nSel + 1
+    Next i
+    If nSel = 0 Then MsgBox "Nenhum BC com Atualizar = SIM na aba BCS.", vbExclamation: Exit Sub
+    If MsgBox("Conferir DRE × A01 de " & nSel & " BC(s), sem atualizar nada?" & vbLf & vbLf & _
+              IIf(mModo = "CÓPIA", "Confere a cópia de trabalho de cada BC em: " & mPastaSaida, "Confere o próprio BC da pasta do mês") & vbLf & _
+              "O BC é aberto só para leitura, recalculado na memória e fechado SEM salvar. BC já aberto: confere o que está na tela." & vbLf & _
+              "Meses: até " & mMes & ". Resultado nas abas CONFERENCIA e CONFERENCIA_DETALHE (só destas unidades).", _
+              vbOKCancel + vbQuestion, "Conferir BCs") <> vbOK Then Exit Sub
+
+    ReDim mLog(1 To 11, 1 To 1): mNLog = 0
+    IniciarConferencia
+    Set mFontes = New Collection
+    t0 = Timer
+    calcAnt = Application.Calculation
+    Application.Calculation = xlCalculationManual
+    Application.ScreenUpdating = False: Application.EnableEvents = False: Application.DisplayAlerts = False
+    On Error GoTo Falhou
+    For i = 1 To loBCS.ListRows.Count
+        If UCase$(Trim$(Txt(loBCS.DataBodyRange.Cells(i, cAtu).Value))) = "SIM" Then
+            unidade = Trim$(Txt(loBCS.DataBodyRange.Cells(i, cU).Value))
+            caminho = ResolverArquivo(MontarCaminho(Txt(loBCS.DataBodyRange.Cells(i, cArq).Value)))
+            Application.StatusBar = "Conferindo DRE × A01: " & unidade & "..."
+            arq = ArquivoConferir(caminho)
+            If arq = "" Then
+                AddConf unidade, "NÃO CONFERIDO", Empty, 0, 0, "", "arquivo não encontrado: " & caminho, ""
+                txtU = "arquivo não encontrado"
+            Else
+                Set wb = ArquivoAberto(arq): aberto = Not (wb Is Nothing)
+                If Not aberto Then Set wb = Workbooks.Open(Filename:=arq, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
+                AbrirFontes wb, mFontes
+                RecalcularBC wb
+                txtU = ConferirDRE(wb, unidade, arq & IIf(aberto, " (aberto: conferido como está na tela)", ""))
+                If Not aberto Then wb.Close SaveChanges:=False
+                Set wb = Nothing
+            End If
+            lista = lista & vbLf & unidade & ": " & txtU
+        End If
+    Next i
+Limpeza:
+    On Error Resume Next
+    If Not wb Is Nothing And Not aberto Then wb.Close SaveChanges:=False
+    FecharFontes mFontes
+    Application.Calculation = calcAnt
+    Application.ScreenUpdating = True: Application.EnableEvents = True: Application.DisplayAlerts = True
+    Application.StatusBar = False
+    GravarConferencia
+    ThisWorkbook.Worksheets("CONFERENCIA").Activate
+    On Error GoTo 0
+    MsgBox "Conferência DRE × A01 pronta em " & Format$((Timer - t0) / 60, "0.0") & " min:" & vbLf & lista & vbLf & vbLf & _
+           "O que falta, por linha e mês: aba CONFERENCIA_DETALHE.", vbInformation, "Conferir BCs"
+    Exit Sub
+Falhou:
+    MsgBox "Erro inesperado: " & Err.Description, vbCritical
+    Resume Limpeza
+End Sub
+
+' arquivo a conferir: modo CÓPIA = cópia de trabalho (sem ela, a cópia antiga mais recente; sem nenhuma, o original)
+Private Function ArquivoConferir(caminho As String) As String
+    Dim nomeArq As String, f As String
+    If caminho = "" Then Exit Function
+    nomeArq = Mid$(caminho, InStrRev(caminho, "\") + 1)
+    If mModo = "CÓPIA" Then
+        f = mPastaSaida & NomeTrabalho(nomeArq)
+        If Dir$(f) <> "" Then ArquivoConferir = f: Exit Function
+        f = UltimoAtualizado(nomeArq)
+        If f <> "" Then ArquivoConferir = f: Exit Function
+    End If
+    If Dir$(caminho) <> "" Then ArquivoConferir = caminho
+End Function
+
+Private Sub IniciarConferencia()
+    mConfN = 0: mDetN = 0
+    ReDim mConf(1 To 9, 1 To 1): ReDim mDet(1 To 8, 1 To 1)
+    mConfTol = NumOuZero(ParamValor("Conferência DRE × A01: tolerância (R$)"))
+    If mConfTol <= 0 Then mConfTol = 1
+End Sub
+
+Private Sub AddConf(unidade As String, situacao As String, mes As Variant, nLin As Long, dif As Double, ant As String, falta As String, arquivo As String)
+    mConfN = mConfN + 1
+    ReDim Preserve mConf(1 To 9, 1 To mConfN)
+    mConf(1, mConfN) = unidade: mConf(2, mConfN) = situacao: mConf(3, mConfN) = mes: mConf(4, mConfN) = nLin
+    mConf(5, mConfN) = dif: mConf(6, mConfN) = ant: mConf(7, mConfN) = falta: mConf(8, mConfN) = arquivo: mConf(9, mConfN) = Now
+End Sub
+
+Private Sub AddDet(unidade As String, mes As Long, linha As String, rateio As String, av As Double, dv As Double, causa As String)
+    mDetN = mDetN + 1
+    ReDim Preserve mDet(1 To 8, 1 To mDetN)
+    mDet(1, mDetN) = unidade: mDet(2, mDetN) = CDate(mes): mDet(3, mDetN) = linha: mDet(4, mDetN) = rateio
+    mDet(5, mDetN) = av: mDet(6, mDetN) = dv: mDet(7, mDetN) = av - dv: mDet(8, mDetN) = causa
+End Sub
+
+' índice (1 a 12) do mês m nas colunas da A01; 0 = fora
+Private Function MesIdx(mesA() As Long, m As Long) As Long
+    Dim k As Long
+    If m = 0 Then Exit Function
+    For k = 1 To 12
+        If mesA(k) = m Then MesIdx = k: Exit Function
+    Next k
+End Function
+
+Private Function ConferirDRE(wb As Workbook, unidade As String, arquivo As String) As String
+    Dim lo As ListObject, ws As Worksheet, wa As Worksheet, lt As ListObject, v As Variant, a As Variant, x As Variant
+    Dim nL As Long, lCol() As Long, lNome() As String, lForm() As String, lTipo() As String, lLinA() As Long, lFolha() As Boolean
+    Dim linA As New Collection, chaves As New Collection, semCli As New Collection, chSem As New Collection, totCD As New Collection
+    Dim i As Long, j As Long, k As Long, L As Long, L2 As Long, r As Long, hdr As Long, c0 As Long, km As Long
+    Dim iC As Long, iK As Long, iCli As Long, iPes As Long, iV As Long, iCat As Long, iNg As Long, iTp As Long
+    Dim mesA(1 To 12) As Long, mesBC As Long, soma() As Double, nLinMes(1 To 12) As Long, pes(1 To 12) As Double, temMulti(1 To 12) As Boolean
+    Dim av As Double, dv As Double, d As Double, f As String, s As String, causa As String, msg As String
+    Dim nCur As Long, somaCur As Double, nAnt(1 To 12) As Long, antTxt As String, nErrA As Long
+    Dim curTxt() As String, curAbs() As Double, falta As String, best As Long, nTop As Long, situacao As String
+
+    On Error GoTo Falhou
+    Set lo = AcharTabela(wb, "RESULT_novo")
+    If lo Is Nothing Then msg = "o BC não tem a tabela RESULT_novo (Principal)": GoTo SemConferir
+    If lo.DataBodyRange Is Nothing Then msg = "a Principal está vazia": GoTo SemConferir
+    Set ws = lo.Parent: hdr = lo.HeaderRowRange.Row: c0 = lo.Range.Column
+    If hdr < 3 Then msg = "a Principal não tem as linhas 1 e 2 (nº da linha da A01 e rateio) acima do cabeçalho": GoTo SemConferir
+    On Error Resume Next
+    Set wa = wb.Worksheets("A01")
+    On Error GoTo Falhou
+    If wa Is Nothing Then msg = "o BC não tem a aba A01": GoTo SemConferir
+    a = wa.Range("A1:M400").Value
+    For k = 1 To 12: mesA(k) = PrimeiroDia(a(1, k + 1)): Next k
+    For r = 2 To UBound(a, 1)
+        If Not IsError(a(r, 1)) Then
+            s = Norm(Txt(a(r, 1)))
+            If s <> "" Then GuardarSeNovo linA, s, r          ' nome repetido na A01: vale o 1º (como o PROCV da DRE)
+        End If
+    Next r
+    If mLimComp > 0 Then mesBC = CLng(DateSerial(Year(mLimComp), Month(mLimComp) - 1, 1))
+    If mesBC = 0 Then
+        For k = 1 To 12
+            If mesA(k) > mesBC Then mesBC = mesA(k)
+        Next k
+    End If
+
+    ' linhas da DRE: colunas da Principal com fórmula na linha 1 (nº da linha da A01) e nome que existe na A01
+    ReDim lCol(1 To lo.ListColumns.Count): ReDim lNome(1 To lo.ListColumns.Count): ReDim lForm(1 To lo.ListColumns.Count)
+    ReDim lTipo(1 To lo.ListColumns.Count): ReDim lLinA(1 To lo.ListColumns.Count): ReDim lFolha(1 To lo.ListColumns.Count)
+    For j = 1 To lo.ListColumns.Count
+        s = Trim$(lo.ListColumns(j).Name)
+        If ws.Cells(hdr - 2, c0 + j - 1).HasFormula And s <> "" Then
+            If Existe(linA, Norm(s)) Then
+                nL = nL + 1
+                lCol(nL) = j: lNome(nL) = s: lLinA(nL) = linA(Norm(s))
+                lTipo(nL) = Trim$(Txt(ws.Cells(hdr - 1, c0 + j - 1).Value))
+                lForm(nL) = UCase$(CStr(lo.ListColumns(j).DataBodyRange.Cells(1, 1).Formula))
+            End If
+        End If
+    Next j
+    If nL = 0 Then msg = "nenhuma coluna da Principal ligada à A01 (linha 1 com o nº da linha da A01)": GoTo SemConferir
+    ' total (soma de outras linhas, ex.: RECEITA BRUTA, CSP - FIXA) fica fora: a diferença aparece nas linhas de baixo
+    For L = 1 To nL
+        f = lForm(L): lFolha(L) = True
+        If InStr(f, "SUMIF") = 0 And InStr(f, "LOOKUP") = 0 And InStr(f, "OFFSET") = 0 And InStr(f, "INDEX(") = 0 Then
+            For L2 = 1 To nL
+                If L2 <> L Then
+                    s = UCase$(lNome(L2))
+                    If InStr(f, "[" & s & "]") > 0 Or InStr(f, "@" & s & "]") > 0 Then lFolha(L) = False: Exit For
+                End If
+            Next L2
+        End If
+    Next L
+
+    ' Principal: soma por linha e mês, CHAVEs, PESSOAS e MULTILOG por mês
+    v = lo.DataBodyRange.Value
+    iC = IdxCol(lo, "COMPETENCIA"): iK = IdxCol(lo, "CHAVE"): iCli = IdxCol(lo, "CLIENTE"): iPes = IdxCol(lo, "PESSOAS")
+    If iC = 0 Or iK = 0 Then msg = "a Principal não tem as colunas COMPETENCIA e CHAVE": GoTo SemConferir
+    ReDim soma(1 To nL, 1 To 12)
+    For i = 1 To UBound(v, 1)
+        s = LCase$(Trim$(Txt(v(i, iK))))
+        If s <> "" Then GuardarSeNovo chaves, s, True
+        km = MesIdx(mesA, PrimeiroDia(v(i, iC)))
+        If km > 0 Then
+            nLinMes(km) = nLinMes(km) + 1
+            If iPes > 0 Then pes(km) = pes(km) + NumOuZero(v(i, iPes))
+            If iCli > 0 Then
+                If UCase$(Trim$(Txt(v(i, iCli)))) = "MULTILOG" Then temMulti(km) = True
+            End If
+            For L = 1 To nL
+                soma(L, km) = soma(L, km) + NumOuZero(v(i, lCol(L)))
+            Next L
+        End If
+    Next i
+
+    ' lançamentos da C_Diretos e da ROL cuja CHAVE não está na Principal (não chegam a cliente nenhum)
+    Set lt = AcharTabela(wb, "C_Diretos")
+    If Not lt Is Nothing Then
+        If Not lt.DataBodyRange Is Nothing Then
+            iC = IdxCol(lt, "Competência"): iV = IdxCol(lt, "Valor"): iK = IdxCol(lt, "CHAVE"): iCat = IdxCol(lt, "CSP - VARIAVEL"): iCli = IdxCol(lt, "CLIENTE")
+            If iC * iV * iK * iCat > 0 Then
+                v = lt.DataBodyRange.Value
+                For i = 1 To UBound(v, 1)
+                    km = MesIdx(mesA, PrimeiroDia(v(i, iC)))
+                    If km > 0 Then
+                        s = UCase$(Trim$(Txt(v(i, iCat)))) & "|" & km
+                        SomarEm totCD, s, NumOuZero(v(i, iV))
+                        If Not Existe(chaves, LCase$(Trim$(Txt(v(i, iK))))) Then
+                            x = ""
+                            If iCli > 0 Then x = UCase$(Trim$(Txt(v(i, iCli))))
+                            Somar semCli, chSem, IIf(x = "INDIRETO", "IND|", "CD|") & s, NumOuZero(v(i, iV))
+                        End If
+                    End If
+                Next i
+            End If
+        End If
+    End If
+    Set lt = AcharTabela(wb, "T_ROL|_RAZAO|_ROL")
+    If Not lt Is Nothing Then
+        If Not lt.DataBodyRange Is Nothing Then
+            iC = IdxCol(lt, "Competência"): iV = IdxCol(lt, "Valor"): iK = IdxCol(lt, "CHAVE")
+            iNg = IdxCol(lt, "Nome da conta gerencial"): iTp = IdxCol(lt, "TIPO")
+            If iC * iV * iK > 0 Then
+                v = lt.DataBodyRange.Value
+                For i = 1 To UBound(v, 1)
+                    km = MesIdx(mesA, PrimeiroDia(v(i, iC)))
+                    If km > 0 Then
+                        If Not Existe(chaves, LCase$(Trim$(Txt(v(i, iK))))) Then
+                            s = ""
+                            If iTp > 0 Then
+                                Select Case UCase$(Trim$(Txt(v(i, iTp))))
+                                    Case "CAN": s = "CANCELAMENTO"
+                                    Case "TRI": s = "TRIBUTOS"
+                                    Case "DES": s = "DESCONTO E ABATIMENTOS"
+                                End Select
+                            End If
+                            If s = "" And iNg > 0 Then s = UCase$(Trim$(Txt(v(i, iNg))))
+                            Somar semCli, chSem, "ROL|" & s & "|" & km, NumOuZero(v(i, iV))
+                        End If
+                    End If
+                Next i
+            End If
+        End If
+    End If
+
+    ' diferença por linha e mês (do mês do BC para trás)
+    ReDim curTxt(1 To nL + 1): ReDim curAbs(1 To nL + 1)
+    For km = 12 To 1 Step -1
+        If mesA(km) > 0 And mesA(km) <= mesBC Then
+            For L = 1 To nL
+                If lFolha(L) Then
+                    x = a(lLinA(L), km + 1)
+                    If IsError(x) Then
+                        If mesA(km) = mesBC Then nErrA = nErrA + 1
+                    Else
+                        av = NumOuZero(x): dv = soma(L, km): d = av - dv
+                        If Abs(d) > mConfTol Then
+                            causa = CausaDRE(lForm(L), lTipo(L), lNome(L), km, av, dv, nLinMes(km), pes(km), temMulti(km), semCli, totCD)
+                            AddDet unidade, mesA(km), lNome(L), lTipo(L), av, dv, causa
+                            If mesA(km) = mesBC Then
+                                nCur = nCur + 1: somaCur = somaCur + d
+                                curTxt(nCur) = lNome(L) & " (" & Format$(d, "#,##0.00") & "): " & causa: curAbs(nCur) = Abs(d)
+                            Else
+                                nAnt(km) = nAnt(km) + 1
+                            End If
+                        End If
+                    End If
+                End If
+            Next L
+        End If
+    Next km
+    For km = 1 To 12
+        If nAnt(km) > 0 Then antTxt = antTxt & IIf(antTxt = "", "", ", ") & Format$(CDate(mesA(km)), "mm/yyyy") & " (" & nAnt(km) & ")"
+    Next km
+    ' o que falta: as 5 maiores diferenças do mês
+    For nTop = 1 To 5
+        best = 0
+        For L = 1 To nCur
+            If curAbs(L) >= 0 Then
+                If best = 0 Then
+                    best = L
+                ElseIf curAbs(L) > curAbs(best) Then
+                    best = L
+                End If
+            End If
+        Next L
+        If best = 0 Then Exit For
+        falta = falta & IIf(falta = "", "", " | ") & curTxt(best): curAbs(best) = -1
+    Next nTop
+    If nCur > 5 Then falta = falta & " | e mais " & nCur - 5 & " linha(s): ver CONFERENCIA_DETALHE"
+    If nErrA > 0 Then falta = "A01 com erro em " & nErrA & " linha(s) do mês (o link da A01 não abriu?)" & IIf(falta = "", "", " | ") & falta
+    situacao = IIf(nErrA > 0, "A01 COM ERRO", IIf(nCur = 0, "FECHADO", "PENDENTE"))
+    AddConf unidade, situacao, CDate(mesBC), nCur, somaCur, antTxt, falta, arquivo
+    ConferirDRE = "DRE × A01 " & Format$(CDate(mesBC), "mm/yyyy") & ": " & IIf(situacao = "PENDENTE", "PENDENTE, " & nCur & " linha(s) com diferença (aba CONFERENCIA)", situacao) & _
+                  IIf(antTxt <> "", "; meses anteriores com diferença: " & antTxt, "")
+    Exit Function
+SemConferir:
+    AddConf unidade, "NÃO CONFERIDO", Empty, 0, 0, "", msg, arquivo
+    ConferirDRE = "DRE × A01 não conferida: " & msg
+    Exit Function
+Falhou:
+    msg = Err.Description
+    Resume Erro2
+Erro2:
+    On Error Resume Next
+    AddConf unidade, "NÃO CONFERIDO", Empty, 0, 0, "", "erro na conferência: " & msg, arquivo
+    ConferirDRE = "DRE × A01 não conferida (erro: " & msg & ")"
+End Function
+
+' causa provável da diferença de uma linha da DRE num mês, pela fórmula da coluna na Principal
+Private Function CausaDRE(f As String, tipo As String, nome As String, km As Long, av As Double, dv As Double, nLin As Long, _
+                          pesMes As Double, multi As Boolean, semCli As Collection, totCD As Collection) As String
+    Dim c As String, x As Variant, k As String, t As Double, pct As String, temPes As Boolean, temROL As Boolean, temPCLD As Boolean
+    k = UCase$(Trim$(nome)) & "|" & km
+    If av <> 0 Then pct = Format$(dv / av, "0.0%") Else pct = "-"
+    If nLin = 0 Then CausaDRE = "a Principal não tem linhas deste mês": Exit Function
+    temPes = (InStr(f, "[PESSOAS]") > 0 Or InStr(f, "@PESSOAS]") > 0)
+    temROL = (InStr(f, "T_ROL[") > 0 Or InStr(f, "_RAZAO[") > 0 Or InStr(f, "_ROL[") > 0)
+    temPCLD = (InStr(f, "PCLD") > 0 Or InStr(f, "PECLD") > 0)
+    If temPCLD Then c = c & "; PECLD: a aba PECLD não bate com a A01 neste mês (ver a conferência PECLD no LOG_BC)"
+    If InStr(f, "C_DIRETOS[") > 0 Then
+        If Existe(semCli, "CD|" & k) Then
+            x = semCli("CD|" & k)
+            c = c & "; C_DIRETOS: " & x(0) & " lançamento(s) sem cliente na Principal (" & Format$(x(1), "#,##0.00") & ")"
+        End If
+        If Not temPes And Existe(semCli, "IND|" & k) Then
+            x = semCli("IND|" & k)
+            c = c & "; C_DIRETOS: " & x(0) & " lançamento(s) INDIRETO, que esta coluna não rateia (" & Format$(x(1), "#,##0.00") & ")"
+        End If
+        If Not temPCLD And InStr(f, "A01") = 0 And Not temROL Then
+            t = 0
+            If Existe(totCD, k) Then t = totCD(k)
+            If Abs(av - t) > mConfTol Then c = c & "; a C_DIRETOS tem " & Format$(t, "#,##0.00") & " desta linha no mês e a A01 " & _
+                                                 Format$(av, "#,##0.00") & ": faltam lançamentos na aba (conta fora das CONTAS da C_DIRETOS ou de 'Contas liberadas sem histórico'?)"
+        End If
+    End If
+    If temROL And Existe(semCli, "ROL|" & k) Then
+        x = semCli("ROL|" & k)
+        c = c & "; ROL: " & x(0) & " lançamento(s) sem cliente na Principal (" & Format$(x(1), "#,##0.00") & ")"
+    End If
+    If temPes And Abs(pesMes - 1) > 0.0005 Then c = c & "; PESSOAS da Principal soma " & Format$(pesMes, "0.0%") & " no mês" & _
+                                                    IIf(Abs(pesMes) < 0.0005, " (falta o % de pessoas do mês: % MO UNIDADE / PESSOAS UNIDADE)", "")
+    If InStr(f, "MULTILOG") > 0 And Not multi Then c = c & "; a Principal não tem a linha MULTILOG neste mês"
+    If Replace(f, " ", "") = "=0" Or f = "0" Or f = "" Then c = c & "; a coluna da Principal é =0 (" & IIf(tipo = "", "sem rateio", "rateio " & tipo) & _
+                                                             ") e a A01 tem valor: rever a fórmula ou a classificação com o FP&A"
+    ' sem causa direta: o % do rateio do mês não fecha 100%
+    If c = "" And InStr(f, "OCUPA") > 0 Then c = "; o rateio de ocupação soma " & pct & " no mês (confira a aba OCUPAÇÃO do mês)"
+    If c = "" And InStr(f, "ROL DO M") > 0 Then c = "; o rateio pela ROL soma " & pct & " no mês"
+    If c = "" And InStr(f, "A01") > 0 Then c = "; o rateio da A01 soma " & pct & " no mês"
+    If c = "" Then c = "; sem causa identificada: confira a fórmula desta coluna na Principal"
+    CausaDRE = Mid$(c, 3)
+End Function
+
+' grava as abas CONFERENCIA (1 linha por unidade) e CONFERENCIA_DETALHE: troca só as linhas das unidades conferidas agora
+Private Sub GravarConferencia()
+    Dim lo As ListObject, unids As String, i As Long
+    If mConfN = 0 Then Exit Sub
+    On Error GoTo Sair
+    unids = ";"
+    For i = 1 To mConfN
+        unids = unids & Norm(CStr(mConf(1, i))) & ";"
+    Next i
+    Set lo = TabelaConferencia("CONFERENCIA", "T_CONF", CAB_CONF, _
+             "Conferência DRE × A01 por unidade (atualizada por Atualizar BCs, Importar nomes da operação e Conferir BCs). Detalhe por linha e mês: aba CONFERENCIA_DETALHE.")
+    If Not lo Is Nothing Then
+        TrocarLinhas lo, unids, mConf, mConfN
+        lo.ListColumns(3).DataBodyRange.NumberFormat = "mm/yyyy"
+        lo.ListColumns(5).DataBodyRange.NumberFormat = "#,##0.00"
+        lo.ListColumns(9).DataBodyRange.NumberFormat = "dd/mm/yyyy hh:mm"
+        lo.ListColumns(7).DataBodyRange.WrapText = True
+        lo.ListColumns(7).Range.ColumnWidth = 110
+    End If
+    Set lo = TabelaConferencia("CONFERENCIA_DETALHE", "T_CONF_DET", CAB_DET, _
+             "Diferença A01 - DRE por linha da DRE e mês (a DRE é a soma da Principal). Causa provável pela fórmula da coluna na Principal.")
+    If Not lo Is Nothing Then
+        TrocarLinhas lo, unids, mDet, mDetN
+        lo.ListColumns(2).DataBodyRange.NumberFormat = "mm/yyyy"
+        lo.ListColumns(5).DataBodyRange.NumberFormat = "#,##0.00"
+        lo.ListColumns(6).DataBodyRange.NumberFormat = "#,##0.00"
+        lo.ListColumns(7).DataBodyRange.NumberFormat = "#,##0.00"
+        lo.ListColumns(8).Range.ColumnWidth = 110
+    End If
+Sair:
+End Sub
+
+Private Function TabelaConferencia(aba As String, nomeTab As String, cab As String, titulo As String) As ListObject
+    Dim ws As Worksheet, lo As ListObject, c() As String
+    Set lo = AcharTabela(ThisWorkbook, nomeTab)
+    If Not lo Is Nothing Then Set TabelaConferencia = lo: Exit Function
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(aba)
+    On Error GoTo 0
+    If ws Is Nothing Then
+        Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+        ws.Name = aba
+    End If
+    c = Split(cab, "|")
+    ws.Range("A1").Value = titulo: ws.Range("A1").Font.Bold = True
+    ws.Range("A3").Resize(1, UBound(c) + 1).Value = c
+    Set lo = ws.ListObjects.Add(xlSrcRange, ws.Range("A3").Resize(2, UBound(c) + 1), , xlYes)
+    lo.Name = nomeTab: lo.TableStyle = "TableStyleLight9"
+    ws.Range("A3").Resize(1, UBound(c) + 1).EntireColumn.ColumnWidth = 16
+    Set TabelaConferencia = lo
+End Function
+
+' troca as linhas das unidades em unids (";unid;unid;" com Norm) pelas novas (novos: colunas × linhas)
+Private Sub TrocarLinhas(lo As ListObject, unids As String, novos As Variant, nNovos As Long)
+    Dim v As Variant, nc As Long, n0 As Long, i As Long, j As Long, nK As Long, arr() As Variant
+    nc = lo.ListColumns.Count
+    If Not lo.DataBodyRange Is Nothing Then
+        n0 = lo.ListRows.Count
+        v = lo.DataBodyRange.Value
+    End If
+    ReDim arr(1 To n0 + nNovos + 1, 1 To nc)
+    For i = 1 To n0
+        If Trim$(Txt(v(i, 1))) <> "" And InStr(unids, ";" & Norm(Txt(v(i, 1))) & ";") = 0 Then
+            nK = nK + 1
+            For j = 1 To nc: arr(nK, j) = v(i, j): Next j
+        End If
+    Next i
+    For i = 1 To nNovos
+        nK = nK + 1
+        For j = 1 To nc
+            If j <= UBound(novos, 1) Then arr(nK, j) = novos(j, i)
+        Next j
+    Next i
+    If nK = 0 Then nK = 1
+    lo.Resize lo.HeaderRowRange.Resize(nK + 1)
+    If n0 > nK Then lo.HeaderRowRange.Offset(nK + 1).Resize(n0 - nK).Clear
+    lo.DataBodyRange.Value = arr
 End Sub
 
 '------------------------------------------------------------------------------------------
@@ -415,6 +872,8 @@ Private Function AtualizarUmBC(unidade As String, ByVal caminho As String, loOR 
     Application.Calculate                    ' fórmulas que leem as dinâmicas
     Marcar tempos, "dinâmicas", t
     If Not ConferirPECLD(wb, unidade, resumo) Then ok3 = False
+    resumo = resumo & " | " & ConferirDRE(wb, unidade, IIf(mModo = "CÓPIA", destino, caminho))
+    Marcar tempos, "conferência DRE", t
     If mExportar Then
         resumo = resumo & ExportarCDiretosDoBC(wb, unidade)
         Marcar tempos, "exportar operação", t
@@ -2774,6 +3233,7 @@ Public Sub ImportarNomesOperacao()
               vbOKCancel + vbQuestion, "Importar nomes da operação") <> vbOK Then Exit Sub
 
     ReDim mLog(1 To 11, 1 To 1): mNLog = 0
+    IniciarConferencia
     Set mFontes = New Collection
     calcAnt = Application.Calculation: calcSalvarAnt = Application.CalculateBeforeSave
     Application.Calculation = xlCalculationManual: Application.CalculateBeforeSave = False
@@ -2797,8 +3257,9 @@ Limpeza:
     Application.ScreenUpdating = True: Application.EnableEvents = True: Application.DisplayAlerts = True
     Application.StatusBar = False
     GravarLog
+    GravarConferencia
     On Error GoTo 0
-    MsgBox "Pronto. Veja a coluna Status na aba BCS e o detalhe na aba LOG_BC.", vbInformation, "Importar nomes da operação"
+    MsgBox "Pronto. Veja a coluna Status na aba BCS, o detalhe na aba LOG_BC e a conferência DRE × A01 na aba CONFERENCIA.", vbInformation, "Importar nomes da operação"
     Exit Sub
 Falhou:
     MsgBox "Erro inesperado: " & Err.Description, vbCritical
@@ -2874,6 +3335,7 @@ Private Function ImportarNomesUmBC(unidade As String, caminho As String, pastaRe
     AbrirFontes wb, mFontes
     ok = AplicarNomes(wb, hOp, vOp, unidade, resumo)
     RecalcularBC wb
+    resumo = resumo & " | " & ConferirDRE(wb, unidade, IIf(mModo = "CÓPIA", destino, caminho))
     If usarAberto Then
         wb.Save
     Else
@@ -3443,6 +3905,7 @@ Private Sub GarantirParametros()
     CriarParamSeFaltar "Pasta do quadro MO", "", "arquivos de pessoas por cargo e cliente (consulta QUADRO_MO: Unidade | Competência | Cliente | Cargo | Quantidade); vazio = não mexe no % MO UNIDADE"
     CriarParamSeFaltar "% MO: criar a aba nos BCs sem T_MOP", "NÃO", "SIM = cria a aba % MO UNIDADE (tabela T_MOP) nos BCs com quadro que ainda não têm"
     CriarParamSeFaltar "% MO: Principal usa o T_MOP a partir de (AAAA.MM)", "", "vazio = não mexe na fórmula PESSOAS. Com um mês: nos BCs com quadro, PESSOAS lê o T_MOP desse mês em diante (meses anteriores ficam com a fórmula antiga)"
+    CriarParamSeFaltar "Conferência DRE × A01: tolerância (R$)", "1", "diferença por linha da DRE e mês acima deste valor aparece nas abas CONFERENCIA e CONFERENCIA_DETALHE"
     CriarParamSeFaltar "Versões guardadas (modo CÓPIA)", "3", "quantas versões anteriores da cópia de trabalho de cada BC ficam em <pasta de saída>\_versoes (as mais antigas são apagadas)"
 End Sub
 
