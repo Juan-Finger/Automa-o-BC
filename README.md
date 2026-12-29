@@ -151,7 +151,7 @@ O que falta para cada unidade bater com a A01, por linha da DRE e mês.
 - coloca 3 linhas no topo de cada aba (nome, para que serve, link para a `INICIO`). Aba que não é da automação fica como está;
 - na `PARAMETROS`, cria a coluna `Assunto` e agrupa as linhas por ela; a coluna `Valor` fica azul.
 
-Não muda dados, nomes de abas nem valores de parâmetros. Se der erro no meio: feche a Base sem salvar. `VerDetalheUnidade` (botão da `CONFERENCIA`) abre o detalhe filtrado na unidade escolhida.
+Não muda dados, nomes de abas nem valores de parâmetros. Sem impressora disponível, só a configuração de impressão das abas fica de fora (v21.1). Se der erro no meio: feche a Base sem salvar. `VerDetalheUnidade` (botão da `CONFERENCIA`) abre o detalhe filtrado na unidade escolhida.
 
 ## Encoding
 

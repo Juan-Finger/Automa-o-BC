@@ -3,7 +3,7 @@ Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
 ' Atualizar BCs - v21 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa;
-'   v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base; v20: conferência DRE × A01 por unidade, no fim da rodada, na volta da operação e avulsa em ConferirBCs; v21: visual da Base (OrganizarBase: aba INICIO, cores, PARAMETROS por assunto) e CONFERENCIA por tópicos)
+'   v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base; v20: conferência DRE × A01 por unidade, no fim da rodada, na volta da operação e avulsa em ConferirBCs; v21: visual da Base (OrganizarBase: aba INICIO, cores, PARAMETROS por assunto) e CONFERENCIA por tópicos; v21.1: sem impressora não para mais)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -1056,9 +1056,7 @@ Private Function MontarInicio(info As Collection) As Worksheet
     BlocoAbas ws, info, "O", 2, rE
     ws.Range("B5:B" & rE).IndentLevel = 1
     ws.Range("F5:F" & rD).IndentLevel = 1
-    With ws.PageSetup
-        .Orientation = xlLandscape: .Zoom = False: .FitToPagesWide = 1: .FitToPagesTall = 1
-    End With
+    ConfigurarImpressao ws
     Set MontarInicio = ws
 End Function
 
@@ -1383,9 +1381,16 @@ Private Sub DesenharPainel(ws As Worksheet, unids As Collection, mes As Long, un
     CorSe ws.Range("C" & r1 & ":J" & r2), "=($B" & r1 & "<>""não conferido"")*(C" & r1 & "<>0)>0", RGB(252, 235, 232), -1
     ws.Range("A" & t1).Select
     CorSe ws.Range("A" & t1 & ":K" & t2), "=($C" & t1 & "=0)*($K" & t1 & "=0)>0", -1, RGB(163, 172, 182)
+    ConfigurarImpressao ws
+End Sub
+
+' paisagem, 1 página. Sem impressora disponível o Excel dá erro no PageSetup: é opcional, segue sem isso (v21.1)
+Private Sub ConfigurarImpressao(ws As Worksheet)
+    On Error Resume Next
     With ws.PageSetup
         .Orientation = xlLandscape: .Zoom = False: .FitToPagesWide = 1: .FitToPagesTall = 1
     End With
+    On Error GoTo 0
 End Sub
 
 Private Sub CorSe(rg As Range, f As String, fundo As Long, fonte As Long)
