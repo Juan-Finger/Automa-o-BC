@@ -2,7 +2,8 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base; v20: conferência DRE × A01 por unidade, no fim da rodada, na volta da operação e avulsa em ConferirBCs)
+' Atualizar BCs - v21 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa;
+'   v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base; v20: conferência DRE × A01 por unidade, no fim da rodada, na volta da operação e avulsa em ConferirBCs; v21: visual da Base (OrganizarBase: aba INICIO, cores, PARAMETROS por assunto) e CONFERENCIA por tópicos)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -61,7 +62,12 @@ Private mConfN As Long, mConf() As Variant   ' conferência DRE × A01 (v20): 1 li
 Private mDetN As Long, mDet() As Variant     ' conferência: detalhe por unidade, mês e linha da DRE
 Private mConfTol As Double                   ' diferença mínima (R$) que aparece na conferência
 Private Const CAB_CONF As String = "Unidade|Situação|Mês do BC|Linhas com diferença no mês|Diferença no mês (A01 - DRE)|Meses anteriores com diferença|O que falta (maiores diferenças do mês)|Arquivo conferido|Conferido em"
-Private Const CAB_DET As String = "Unidade|Competência|Linha da DRE|Rateio|A01|DRE|Diferença (A01 - DRE)|Causa provável"
+Private Const CAB_DET As String = "Unidade|Competência|Tópico|Linha da DRE|Rateio|A01|DRE|Diferença (A01 - DRE)|Causa provável"
+' visual da Base (v21)
+Private Const TIT_INICIO As String = "Base Plano CD: Business Control dos CDs"
+Private Const TOPICOS As String = "% de pessoas|ROL sem cliente|C_DIRETOS sem cliente|Conta fora da C_DIRETOS|PECLD|Ocupação|Classificação (=0)|Outros"
+Private Const TOP_FAZER As String = "Preencher o % do mês até somar 100%|Preencher o NOME; se não existir, cadastrar|Enviar para a operação e importar a volta|Incluir a conta na exportação do Plano e na aba CONTAS|Comparar a aba PECLD do BC com a A01|Conferir se o mês soma 100%|Rever a fórmula ou a classificação|Ver a causa na CONFERENCIA_DETALHE"
+Private Const TOP_ONDE As String = "BC: PESSOAS UNIDADE ou % MO UNIDADE|BC: ROL e NOMES_SAP|INICIO: passos 5 e 6|Base: CONTAS e PARAMETROS (Contas liberadas)|Base: LOG_BC, linhas de PECLD|BC: OCUPAÇÃO|Com o FP&A|BC: Principal"
 
 Public Sub AtualizarBCs()
     Dim loBCS As ListObject, loOR As ListObject, loCD As ListObject, loROL As ListObject
@@ -218,7 +224,7 @@ End Sub
 ' Conferência DRE × A01 (v20). Para cada linha da DRE (coluna da Principal ligada à A01, sem os totais) e cada mês
 ' até o mês do BC: DRE = soma da coluna na Principal (o mesmo que a dinâmica da aba DRE atualizada) e A01 = o mês na A01.
 ' Diferença (A01 - DRE) acima da tolerância vai para a aba CONFERENCIA_DETALHE com a causa provável; a aba CONFERENCIA
-' tem 1 linha por unidade (FECHADO / PENDENTE e o que falta). Só lê o BC. Roda no fim de cada BC em AtualizarBCs,
+' mostra tudo por unidade e tópico (v21). Só lê o BC. Roda no fim de cada BC em AtualizarBCs,
 ' na volta da operação (ImportarNomesOperacao) e sozinha em ConferirBCs.
 Public Sub ConferirBCs()
     Dim loBCS As ListObject, i As Long, nSel As Long, unidade As String, caminho As String, arq As String
@@ -313,7 +319,7 @@ End Function
 
 Private Sub IniciarConferencia()
     mConfN = 0: mDetN = 0
-    ReDim mConf(1 To 9, 1 To 1): ReDim mDet(1 To 8, 1 To 1)
+    ReDim mConf(1 To 9, 1 To 1): ReDim mDet(1 To 9, 1 To 1)
     mConfTol = NumOuZero(ParamValor("Conferência DRE × A01: tolerância (R$)"))
     If mConfTol <= 0 Then mConfTol = 1
 End Sub
@@ -327,9 +333,9 @@ End Sub
 
 Private Sub AddDet(unidade As String, mes As Long, linha As String, rateio As String, av As Double, dv As Double, causa As String)
     mDetN = mDetN + 1
-    ReDim Preserve mDet(1 To 8, 1 To mDetN)
-    mDet(1, mDetN) = unidade: mDet(2, mDetN) = CDate(mes): mDet(3, mDetN) = linha: mDet(4, mDetN) = rateio
-    mDet(5, mDetN) = av: mDet(6, mDetN) = dv: mDet(7, mDetN) = av - dv: mDet(8, mDetN) = causa
+    ReDim Preserve mDet(1 To 9, 1 To mDetN)
+    mDet(1, mDetN) = unidade: mDet(2, mDetN) = CDate(mes): mDet(3, mDetN) = TopicoDaCausa(causa): mDet(4, mDetN) = linha: mDet(5, mDetN) = rateio
+    mDet(6, mDetN) = av: mDet(7, mDetN) = dv: mDet(8, mDetN) = av - dv: mDet(9, mDetN) = causa
 End Sub
 
 ' índice (1 a 12) do mês m nas colunas da A01; 0 = fora
@@ -584,36 +590,42 @@ Private Function CausaDRE(f As String, tipo As String, nome As String, km As Lon
     CausaDRE = Mid$(c, 3)
 End Function
 
-' grava as abas CONFERENCIA (1 linha por unidade) e CONFERENCIA_DETALHE: troca só as linhas das unidades conferidas agora
+' grava a T_CONF (CONFERENCIA_DADOS, oculta) e a T_CONF_DET (CONFERENCIA_DETALHE): troca só as linhas das unidades
+' conferidas agora. Depois monta a aba CONFERENCIA, que mostra as duas por tópico (v21).
 Private Sub GravarConferencia()
     Dim lo As ListObject, unids As String, i As Long
     If mConfN = 0 Then Exit Sub
-    On Error GoTo Sair
+    On Error GoTo Falhou
     unids = ";"
     For i = 1 To mConfN
         unids = unids & Norm(CStr(mConf(1, i))) & ";"
     Next i
-    Set lo = TabelaConferencia("CONFERENCIA", "T_CONF", CAB_CONF, _
-             "Conferência DRE × A01 por unidade (atualizada por Atualizar BCs, Importar nomes da operação e Conferir BCs). Detalhe por linha e mês: aba CONFERENCIA_DETALHE.")
-    If Not lo Is Nothing Then
-        TrocarLinhas lo, unids, mConf, mConfN
-        lo.ListColumns(3).DataBodyRange.NumberFormat = "mm/yyyy"
-        lo.ListColumns(5).DataBodyRange.NumberFormat = "#,##0.00"
-        lo.ListColumns(9).DataBodyRange.NumberFormat = "dd/mm/yyyy hh:mm"
-        lo.ListColumns(7).DataBodyRange.WrapText = True
-        lo.ListColumns(7).Range.ColumnWidth = 110
-    End If
-    Set lo = TabelaConferencia("CONFERENCIA_DETALHE", "T_CONF_DET", CAB_DET, _
-             "Diferença A01 - DRE por linha da DRE e mês (a DRE é a soma da Principal). Causa provável pela fórmula da coluna na Principal.")
-    If Not lo Is Nothing Then
-        TrocarLinhas lo, unids, mDet, mDetN
-        lo.ListColumns(2).DataBodyRange.NumberFormat = "mm/yyyy"
-        lo.ListColumns(5).DataBodyRange.NumberFormat = "#,##0.00"
-        lo.ListColumns(6).DataBodyRange.NumberFormat = "#,##0.00"
-        lo.ListColumns(7).DataBodyRange.NumberFormat = "#,##0.00"
-        lo.ListColumns(8).Range.ColumnWidth = 110
-    End If
-Sair:
+    SepararDadosConf
+    Set lo = TabelaConferencia("CONFERENCIA_DADOS", "T_CONF", CAB_CONF, "Dados da aba CONFERENCIA (1 linha por unidade). Não mexer.")
+    TrocarLinhas lo, unids, mConf, mConfN
+    lo.ListColumns(3).DataBodyRange.NumberFormat = "mm/yyyy"
+    lo.ListColumns(5).DataBodyRange.NumberFormat = "#,##0.00"
+    lo.ListColumns(9).DataBodyRange.NumberFormat = "dd/mm/yyyy hh:mm"
+    PrepararDetalhe
+    Set lo = TabelaConferencia("CONFERENCIA_DETALHE", "T_CONF_DET", CAB_DET, "Diferença A01 - DRE por linha da DRE e mês (a DRE é a soma da Principal).")
+    TrocarLinhas lo, unids, mDet, mDetN
+    lo.ListColumns(2).DataBodyRange.NumberFormat = "mm/yyyy"
+    For i = 6 To 8
+        lo.ListColumns(i).DataBodyRange.NumberFormat = "#,##0.00;[Red]-#,##0.00"
+        lo.ListColumns(i).Range.ColumnWidth = 18
+    Next i
+    lo.ListColumns(1).Range.ColumnWidth = 20
+    lo.ListColumns(3).Range.ColumnWidth = 27
+    lo.ListColumns(4).Range.ColumnWidth = 30
+    lo.ListColumns(5).Range.ColumnWidth = 18
+    lo.ListColumns(9).Range.ColumnWidth = 100
+    lo.ListColumns(9).DataBodyRange.WrapText = True              ' causa longa quebra na célula, sem cortar
+    lo.DataBodyRange.VerticalAlignment = xlCenter
+    lo.DataBodyRange.EntireRow.AutoFit
+    MontarPainelConf
+    Exit Sub
+Falhou:
+    MsgBox "Não consegui gravar a conferência na Base: " & Err.Description, vbExclamation, "Conferência"
 End Sub
 
 Private Function TabelaConferencia(aba As String, nomeTab As String, cab As String, titulo As String) As ListObject
@@ -661,6 +673,727 @@ Private Sub TrocarLinhas(lo As ListObject, unids As String, novos As Variant, nN
     lo.Resize lo.HeaderRowRange.Resize(nK + 1)
     If n0 > nK Then lo.HeaderRowRange.Offset(nK + 1).Resize(n0 - nK).Clear
     lo.DataBodyRange.Value = arr
+End Sub
+
+'------------------------------------------------------------------------------------------
+' Visual da Base (v21)
+' OrganizarBase: aba INICIO (situação, passo a passo com botões e lista das abas com link), abas em 4 grupos de cor,
+' cabeçalho com "INÍCIO" em cada aba, PARAMETROS por assunto e consultas ocultas. Não muda dados, nomes de abas nem
+' valores de parâmetros. Pode rodar de novo a qualquer momento (ex.: depois de criar uma aba).
+Public Sub OrganizarBase()
+    Dim info As Collection, ws As Worksheet, x As Variant, pasta As String, copia As String, erros As String, i As Long
+    Dim ordem As Variant, k As Long, ultima As Worksheet, wsI As Worksheet
+
+    If Not PrepararPastaBase() Then Exit Sub
+    If ThisWorkbook.ProtectStructure Then MsgBox "A estrutura desta pasta de trabalho está protegida: desproteja e rode de novo.", vbExclamation: Exit Sub
+    Set wsI = AbaPorNome("INICIO")
+    If Not wsI Is Nothing Then
+        If Txt(wsI.Range("B1").Value) <> TIT_INICIO And Application.WorksheetFunction.CountA(wsI.Cells) > 0 Then
+            MsgBox "Já existe uma aba INICIO que não foi criada por esta macro. Renomeie essa aba e rode de novo.", vbExclamation: Exit Sub
+        End If
+    End If
+    pasta = mPastaBase & "\_backup_Base\"
+    copia = pasta & SemExtensao(ThisWorkbook.Name) & "_" & Format$(Now, "yyyymmdd_hhnnss") & Extensao(ThisWorkbook.Name)
+    If MsgBox("Organizar o visual desta Base?" & vbLf & vbLf & _
+              "Cria a aba INICIO, separa as abas por cor, agrupa a PARAMETROS por assunto e oculta as consultas." & vbLf & _
+              "Dados, nomes das abas e valores dos parâmetros não mudam." & vbLf & vbLf & _
+              "Antes, guarda uma cópia da Base em:" & vbLf & pasta, vbOKCancel + vbQuestion, "Organizar a Base") <> vbOK Then Exit Sub
+    On Error GoTo SemCopia
+    If Not CriarPasta(pasta) Then Err.Raise vbObjectError + 521, , "não consegui criar a pasta"
+    ThisWorkbook.SaveCopyAs copia
+    On Error GoTo Falhou
+
+    mAgora = Now
+    Application.ScreenUpdating = False: Application.EnableEvents = False: Application.DisplayAlerts = False
+    ResolverPastaBCs
+    GarantirParametros
+    If Not OrganizarParametros() Then erros = erros & vbLf & "PARAMETROS: não consegui agrupar por assunto (a aba continua funcionando)"
+    If wsI Is Nothing Then                                   ' antes do painel, que tem o link para ela
+        Set wsI = ThisWorkbook.Worksheets.Add(Before:=ThisWorkbook.Sheets(1))
+        wsI.Name = "INICIO"
+    End If
+    PrepararDetalhe
+    MontarPainelConf
+
+    Set info = InfoAbas()
+    For Each x In info
+        Set ws = ThisWorkbook.Worksheets(CStr(x(0)))
+        If Norm(ws.Name) <> "conferencia" And x(1) <> "O" Then      ' aba que não é da automação fica como está
+            If Not CabecalhoAba(ws, CStr(x(1)), CStr(x(2))) Then erros = erros & vbLf & ws.Name & ": não consegui colocar o cabeçalho (aba protegida?)"
+        End If
+    Next x
+    Set wsI = MontarInicio(info)
+
+    ' ordem: INICIO, você preenche, resultado, cadastros, outras, consultas
+    If wsI.Index > 1 Then wsI.Move Before:=ThisWorkbook.Sheets(1)
+    Set ultima = wsI
+    ordem = Array("V", "R", "C", "O", "D")
+    For k = 0 To 4
+        For Each x In info
+            If x(1) = ordem(k) Then
+                Set ws = ThisWorkbook.Worksheets(CStr(x(0)))
+                ws.Move After:=ultima
+                Set ultima = ws
+            End If
+        Next x
+    Next k
+    wsI.Activate
+    wsI.Range("A1").Select
+    For Each x In info
+        If x(1) = "D" Then ThisWorkbook.Worksheets(CStr(x(0))).Visible = xlSheetHidden
+    Next x
+Limpeza:
+    Application.ScreenUpdating = True: Application.EnableEvents = True: Application.DisplayAlerts = True
+    If i = 0 Then
+        MsgBox "Base organizada. Comece pela aba INICIO." & vbLf & vbLf & "Confira e salve a Base. Cópia de antes:" & vbLf & copia & _
+               IIf(erros = "", "", vbLf & vbLf & "Atenção:" & erros), vbInformation, "Organizar a Base"
+    End If
+    Exit Sub
+SemCopia:
+    MsgBox "Não guardei a cópia da Base (" & Err.Description & "), então não mudei nada.", vbCritical, "Organizar a Base"
+    Exit Sub
+Falhou:
+    i = 1
+    MsgBox "Erro ao organizar: " & Err.Description & vbLf & vbLf & "Feche a Base SEM salvar para voltar ao que era. Cópia de antes:" & vbLf & copia, vbCritical, "Organizar a Base"
+    Resume Limpeza
+End Sub
+
+' mostra ou oculta as abas de consulta (grupo cinza)
+Public Sub MostrarAbasDados()
+    Dim ws As Worksheet, mostrar As Boolean, ini As Worksheet
+    Set ini = AbaPorNome("INICIO")
+    If ini Is Nothing Then MsgBox "Rode OrganizarBase primeiro.", vbExclamation: Exit Sub
+    For Each ws In ThisWorkbook.Worksheets
+        If ws.Tab.Color = CorGrupo("D") And ws.Visible <> xlSheetVisible Then mostrar = True
+    Next ws
+    If Not mostrar Then ini.Activate
+    For Each ws In ThisWorkbook.Worksheets
+        If ws.Tab.Color = CorGrupo("D") Then ws.Visible = IIf(mostrar, xlSheetVisible, xlSheetHidden)
+    Next ws
+End Sub
+
+' abre a CONFERENCIA_DETALHE só com a unidade escolhida na CONFERENCIA
+Public Sub VerDetalheUnidade()
+    Dim ws As Worksheet, lo As ListObject, u As String, r As Long
+    Set ws = AbaPorNome("CONFERENCIA")
+    Set lo = AcharTabela(ThisWorkbook, "T_CONF_DET")
+    If ws Is Nothing Or lo Is Nothing Then MsgBox "Rode ConferirBCs primeiro.", vbExclamation: Exit Sub
+    For r = 9 To 200
+        If Txt(ws.Cells(r, 1).Value) = "Unidade escolhida" Then u = Trim$(Txt(ws.Cells(r, 2).Value)): Exit For
+    Next r
+    If u = "" Then Exit Sub
+    LimparFiltroTab lo
+    lo.Range.AutoFilter Field:=IdxCol(lo, "Unidade"), Criteria1:=u
+    lo.Parent.Activate
+End Sub
+
+Private Function AbaPorNome(nome As String) As Worksheet
+    On Error Resume Next
+    Set AbaPorNome = ThisWorkbook.Worksheets(nome)
+    On Error GoTo 0
+End Function
+
+Private Sub LimparFiltroTab(lo As ListObject)
+    On Error Resume Next
+    If lo.ShowAutoFilter Then
+        If lo.AutoFilter.FilterMode Then lo.AutoFilter.ShowAllData
+    End If
+    On Error GoTo 0
+End Sub
+
+Private Function CorGrupo(g As String) As Long
+    Select Case g
+        Case "V": CorGrupo = RGB(47, 111, 178)
+        Case "R": CorGrupo = RGB(46, 139, 98)
+        Case "C": CorGrupo = RGB(183, 121, 31)
+        Case "D": CorGrupo = RGB(124, 135, 148)
+        Case Else: CorGrupo = RGB(90, 90, 110)
+    End Select
+End Function
+
+Private Function CorClara(g As String) As Long
+    Select Case g
+        Case "V": CorClara = RGB(232, 240, 249)
+        Case "R": CorClara = RGB(231, 244, 238)
+        Case "C": CorClara = RGB(251, 243, 228)
+        Case Else: CorClara = RGB(238, 241, 244)
+    End Select
+End Function
+
+Private Function NomeGrupo(g As String) As String
+    Select Case g
+        Case "V": NomeGrupo = "Você preenche"
+        Case "R": NomeGrupo = "Resultado (só ler)"
+        Case "C": NomeGrupo = "De-para e cadastros"
+        Case "D": NomeGrupo = "Dados automáticos"
+        Case Else: NomeGrupo = "Outras abas"
+    End Select
+End Function
+
+' cada aba da Base: Array(nome, grupo, descrição, quando). Reconhece pela tabela que está na aba (o nome da aba pode ser outro)
+Private Function InfoAbas() As Collection
+    Dim c As New Collection, feitas As New Collection, lista As Variant, p() As String, i As Long, lo As ListObject, ws As Worksheet, n As String
+    lista = Array( _
+        "T_BCS|V|Unidades: qual BC atualizar ou conferir (SIM/NÃO) e o status|Toda rodada", _
+        "T_PARAM|V|Mês, pastas e opções da macro|Virada do mês", _
+        "T_AJUSTES|V|Lançamentos manuais que não vêm do Plano|Quando houver ajuste", _
+        "T_SALARIO_CARGO|V|Salário médio por unidade e cargo|Mudança de salário", _
+        "=CONFERENCIA|R|DRE × A01: o que falta, por unidade e por tópico|Depois de cada rodada", _
+        "T_CONF_DET|R|As diferenças linha a linha, com filtro|Para investigar", _
+        "T_LOG|R|Tudo o que a última rodada mudou|Para investigar", _
+        "EXCECOES|R|Linhas que não foram para nenhum BC; deve ficar vazia|Depois de cada rodada", _
+        "CONF_ARQUIVOS|R|Arquivos do Plano lidos e contas que faltam|Depois de exportar", _
+        "RESUMO|R|Totais por unidade, conta e mês|Para consulta", _
+        "T_UNID|C|Unidade do Plano -> unidade do BC|Unidade nova", _
+        "T_CONTAS|C|Conta contábil -> aba do BC|Conta nova", _
+        "T_PECLD_UNID|C|Unidade do relatório CPC48 -> unidade do BC|Unidade nova", _
+        "T_OCUP_UNID|C|Unidade do Power BI -> unidade do BC|Unidade nova", _
+        "OUTRAS_RECEITAS|D|Consulta: outras receitas|Nunca", _
+        "C_DIRETOS|D|Consulta: custos diretos|Nunca", _
+        "ROL|D|Consulta: receita líquida|Nunca", _
+        "PECLD|D|Consulta: provisão CPC48|Nunca", _
+        "QUADRO_MO|D|Consulta: pessoas por cargo e cliente|Nunca", _
+        "T_CONF|D|Dados que alimentam a CONFERENCIA|Nunca")
+    For i = LBound(lista) To UBound(lista)
+        p = Split(lista(i), "|")
+        Set ws = Nothing
+        If Left$(p(0), 1) = "=" Then
+            Set ws = AbaPorNome(Mid$(p(0), 2))
+        Else
+            Set lo = AcharTabelaBase(p(0))
+            If Not lo Is Nothing Then Set ws = lo.Parent
+        End If
+        If Not ws Is Nothing Then
+            If Not Existe(feitas, UCase$(ws.Name)) Then
+                feitas.Add True, UCase$(ws.Name)
+                c.Add Array(ws.Name, p(1), p(2), p(3))
+            End If
+        End If
+    Next i
+    For Each ws In ThisWorkbook.Worksheets
+        If Not Existe(feitas, UCase$(ws.Name)) And ws.Name <> "INICIO" And ws.Visible = xlSheetVisible Then
+            n = Norm(ws.Name)
+            If n Like "leia*" Then
+                c.Add Array(ws.Name, "R", "Instruções de montagem da Base", "Para consulta")
+            Else
+                c.Add Array(ws.Name, "O", "Aba que não faz parte da automação", "")
+            End If
+        End If
+    Next ws
+    Set InfoAbas = c
+End Function
+
+' 3 linhas no topo da aba: nome, para que serve e o link para a INICIO (na 2ª vez só atualiza o texto)
+Private Function CabecalhoAba(ws As Worksheet, g As String, desc As String) As Boolean
+    Dim nc As Long, lo As ListObject, h As Long
+    On Error GoTo Sair
+    If ws.ProtectContents Then Exit Function
+    ws.Visible = xlSheetVisible
+    ws.Activate
+    ActiveWindow.FreezePanes = False
+    If Txt(ws.Range("A3").Value) <> ChrW(8592) & " INÍCIO" Then
+        ws.Rows("1:3").Insert
+        ws.Rows("1:3").ClearFormats
+    End If
+    nc = 8: h = 0
+    For Each lo In ws.ListObjects
+        If lo.Range.Column + lo.Range.Columns.Count - 1 > nc Then nc = lo.Range.Column + lo.Range.Columns.Count - 1
+        If h = 0 Or lo.Range.Row < h Then h = lo.Range.Row
+    Next lo
+    If nc > 30 Then nc = 30
+    PintarTopo ws, nc, ws.Name, NomeGrupo(g) & ". " & desc & ".", g
+    ' congela até o cabeçalho da tabela, se ele estiver perto do topo
+    If h > 0 And h <= 9 Then
+        ActiveWindow.ScrollRow = 1: ActiveWindow.ScrollColumn = 1
+        ActiveWindow.SplitColumn = 0: ActiveWindow.SplitRow = h
+        ActiveWindow.FreezePanes = True
+    End If
+    CabecalhoAba = True
+Sair:
+End Function
+
+Private Sub PintarTopo(ws As Worksheet, nc As Long, titulo As String, desc As String, g As String)
+    With ws.Range(ws.Cells(1, 1), ws.Cells(1, nc))
+        .Interior.Color = RGB(31, 50, 71)
+        .VerticalAlignment = xlCenter
+    End With
+    ws.Range(ws.Cells(2, 1), ws.Cells(3, nc)).Interior.Color = CorClara(g)
+    Celula ws.Range("A1"), titulo, True, 15, RGB(255, 255, 255)
+    Celula ws.Range("A2"), desc, False, 10, RGB(34, 43, 54)
+    ws.Hyperlinks.Add Anchor:=ws.Range("A3"), Address:="", SubAddress:="'INICIO'!A1", TextToDisplay:=ChrW(8592) & " INÍCIO"
+    Celula ws.Range("A3"), "", True, 10, RGB(31, 78, 140)
+    ws.Rows(1).RowHeight = 30: ws.Rows(2).RowHeight = 20: ws.Rows(3).RowHeight = 18
+    ws.Tab.Color = CorGrupo(g)
+End Sub
+
+' valor (texto que começa com = é fórmula em inglês; "" = não mexe no valor) e fonte da célula
+Private Sub Celula(c As Range, v As Variant, negrito As Boolean, tam As Double, cor As Long)
+    If VarType(v) = vbString Then
+        If v <> "" Then
+            If Left$(v, 1) = "=" Then c.Formula = v Else c.Value = v
+        End If
+    Else
+        c.Value = v
+    End If
+    c.Font.Name = "Arial": c.Font.Bold = negrito: c.Font.Size = tam: c.Font.Color = cor
+    c.VerticalAlignment = xlCenter
+End Sub
+
+Private Sub Titulos(ws As Worksheet, r As Long, c0 As Long, txtCols As String, cor As Long)
+    Dim p() As String, i As Long
+    p = Split(txtCols, "|")
+    For i = LBound(p) To UBound(p)
+        Celula ws.Cells(r, c0 + i), p(i), True, 9, RGB(255, 255, 255)
+        ws.Cells(r, c0 + i).Interior.Color = cor
+        ws.Cells(r, c0 + i).WrapText = True
+    Next i
+End Sub
+
+Private Sub LinhaFina(r As Range)
+    With r.Borders(xlEdgeBottom)
+        .LineStyle = xlContinuous: .Weight = xlThin: .Color = RGB(217, 222, 228)
+    End With
+End Sub
+
+Private Sub Botao(ws As Worksheet, c As Range, texto As String, macro As String, cor As Long)
+    With ws.Shapes.AddShape(5, c.Left + 2, c.Top + 3, c.Width - 4, c.Height - 6)
+        .Fill.ForeColor.RGB = cor
+        .Line.Visible = 0
+        .TextFrame.Characters.Text = texto
+        .TextFrame.Characters.Font.Size = 9
+        .TextFrame.Characters.Font.Bold = True
+        .TextFrame.Characters.Font.Color = RGB(255, 255, 255)
+        .TextFrame.HorizontalAlignment = xlCenter
+        .TextFrame.VerticalAlignment = xlCenter
+        .OnAction = macro
+    End With
+End Sub
+
+Private Sub LimparAba(ws As Worksheet)
+    Dim i As Long
+    For i = ws.Shapes.Count To 1 Step -1
+        ws.Shapes(i).Delete
+    Next i
+    ws.Cells.UnMerge
+    ws.Cells.Hyperlinks.Delete
+    ws.Cells.Validation.Delete
+    ws.Cells.FormatConditions.Delete
+    ws.Cells.Clear
+    ws.Columns.Hidden = False
+End Sub
+
+Private Function MontarInicio(info As Collection) As Worksheet
+    Dim ws As Worksheet, r As Long, rE As Long, rD As Long, i As Long, p() As String, passos As Variant, cores As Variant, escuro As Long, cinza As Long
+    escuro = RGB(31, 50, 71): cinza = RGB(107, 119, 133)
+    Set ws = AbaPorNome("INICIO")
+    If ws Is Nothing Then
+        Set ws = ThisWorkbook.Worksheets.Add(Before:=ThisWorkbook.Sheets(1))
+        ws.Name = "INICIO"
+    Else
+        LimparAba ws
+    End If
+    ws.Visible = xlSheetVisible
+    ws.Activate
+    ActiveWindow.DisplayGridlines = False
+    ws.Columns("A").ColumnWidth = 2.5: ws.Columns("B").ColumnWidth = 28: ws.Columns("C").ColumnWidth = 50: ws.Columns("D").ColumnWidth = 24
+    ws.Columns("E").ColumnWidth = 3: ws.Columns("F").ColumnWidth = 28: ws.Columns("G").ColumnWidth = 50: ws.Columns("H").ColumnWidth = 24
+    ws.Range("A1:H1").Interior.Color = escuro: ws.Range("A2:H2").Interior.Color = CorClara("O")
+    Celula ws.Range("B1"), TIT_INICIO, True, 16, RGB(255, 255, 255)
+    Celula ws.Range("B2"), "Comece aqui. Clique no nome da aba para abrir; em cada aba, o link INÍCIO (no topo) volta para cá.", False, 10, RGB(34, 43, 54)
+    ws.Rows(1).RowHeight = 34: ws.Rows(2).RowHeight = 22: ws.Tab.Color = escuro
+
+    Celula ws.Range("B4"), "Situação da última conferência (DRE × A01)", True, 12, escuro
+    ws.Range("B5:D6").Interior.Color = RGB(245, 247, 249): ws.Range("F5:H6").Interior.Color = RGB(245, 247, 249)
+    Celula ws.Range("B5"), "Mês", False, 9, cinza
+    Celula ws.Range("C5"), "Unidades com pendência", False, 9, cinza
+    Celula ws.Range("F5"), "Unidades fechadas", False, 9, cinza
+    Celula ws.Range("G5"), "Unidades não conferidas", False, 9, cinza
+    Celula ws.Range("B6"), "=CONFERENCIA!$B$5", True, 18, escuro
+    ws.Range("B6").NumberFormat = "mm/yyyy"
+    Celula ws.Range("C6"), "=COUNTIF(CONFERENCIA!$B$9:$B$200,""PENDENTE"")+COUNTIF(CONFERENCIA!$B$9:$B$200,""A01 COM ERRO"")", True, 18, escuro
+    Celula ws.Range("F6"), "=COUNTIF(CONFERENCIA!$B$9:$B$200,""FECHADO"")", True, 18, escuro
+    Celula ws.Range("G6"), "=COUNTIF(CONFERENCIA!$B$9:$B$200,""não conferido"")", True, 18, escuro
+    ws.Range("B6:G6").HorizontalAlignment = xlLeft
+    ws.Rows(6).RowHeight = 32
+
+    Celula ws.Range("B8"), "Passo a passo do mês", True, 12, escuro
+    Titulos ws, 9, 2, "Passo|O que fazer|Clique para rodar", RGB(68, 84, 106)
+    passos = Array("1. Exportar|No Plano, clicar no favorito Baixar Plano BC||", _
+                   "2. Escolher|PARAMETROS: o mês. BCS: marcar SIM nas unidades||", _
+                   "3. Atualizar|Traz o Plano para os BCs marcados com SIM|Atualizar BCs|AtualizarBCs", _
+                   "4. Conferir|Vê o que falta para a DRE bater com a A01 (não altera os BCs)|Conferir BCs|ConferirBCs", _
+                   "5. Enviar à operação|Gera os arquivos dos custos diretos sem cliente|Exportar C_DIRETOS|ExportarCDiretos", _
+                   "6. Receber da operação|Traz para os BCs os clientes identificados|Importar nomes|ImportarNomesOperacao")
+    For i = 0 To UBound(passos)
+        p = Split(passos(i), "|"): r = 10 + i
+        ws.Rows(r).RowHeight = 27
+        Celula ws.Cells(r, 2), p(0), True, 10, RGB(34, 43, 54)
+        Celula ws.Cells(r, 3), p(1), False, 10, RGB(34, 43, 54)
+        ws.Cells(r, 3).WrapText = True
+        LinhaFina ws.Range(ws.Cells(r, 2), ws.Cells(r, 4))
+        If p(3) <> "" Then Botao ws, ws.Cells(r, 4), p(2), p(3), RGB(47, 111, 178)
+    Next i
+
+    Celula ws.Range("F8"), "Cores das abas", True, 12, escuro
+    Titulos ws, 9, 6, "Cor|O que significa|", RGB(68, 84, 106)
+    cores = Array("V|Aqui você digita. São as abas da rotina.", "R|A macro escreve; você lê e filtra.", _
+                  "C|Só muda quando surge unidade ou conta nova.", "D|Consultas do Power Query. Ficam ocultas; não precisa abrir.")
+    For i = 0 To 3
+        p = Split(cores(i), "|"): r = 10 + i
+        Celula ws.Cells(r, 6), NomeGrupo(p(0)), True, 10, RGB(255, 255, 255)
+        ws.Cells(r, 6).Interior.Color = CorGrupo(p(0))
+        Celula ws.Cells(r, 7), p(1), False, 10, RGB(34, 43, 54)
+        ws.Cells(r, 7).WrapText = True
+        LinhaFina ws.Range(ws.Cells(r, 6), ws.Cells(r, 8))
+    Next i
+    Botao ws, ws.Cells(13, 8), "Mostrar / ocultar", "MostrarAbasDados", CorGrupo("D")
+
+    rE = 17: rD = 17
+    BlocoAbas ws, info, "V", 2, rE
+    BlocoAbas ws, info, "R", 6, rD
+    BlocoAbas ws, info, "C", 2, rE
+    BlocoAbas ws, info, "D", 6, rD
+    BlocoAbas ws, info, "O", 2, rE
+    ws.Range("B5:B" & rE).IndentLevel = 1
+    ws.Range("F5:F" & rD).IndentLevel = 1
+    With ws.PageSetup
+        .Orientation = xlLandscape: .Zoom = False: .FitToPagesWide = 1: .FitToPagesTall = 1
+    End With
+    Set MontarInicio = ws
+End Function
+
+Private Sub BlocoAbas(ws As Worksheet, info As Collection, g As String, c0 As Long, ByRef r As Long)
+    Dim x As Variant, n As Long
+    For Each x In info
+        If x(1) = g Then
+            If n = 0 Then
+                Titulos ws, r, c0, NomeGrupo(g) & "||" & IIf(g = "R", "Quando olhar", IIf(g = "O", "", "Quando mexer")), CorGrupo(g)
+                ws.Cells(r, c0).Font.Size = 11
+                ws.Rows(r).RowHeight = 22
+            End If
+            n = n + 1: r = r + 1
+            ws.Rows(r).RowHeight = 27
+            If g = "D" Then
+                Celula ws.Cells(r, c0), x(0), True, 10, CorGrupo(g)          ' oculta: link do Excel não abre aba oculta
+            Else
+                ws.Hyperlinks.Add Anchor:=ws.Cells(r, c0), Address:="", SubAddress:="'" & Replace(x(0), "'", "''") & "'!A1", TextToDisplay:=CStr(x(0))
+                Celula ws.Cells(r, c0), "", True, 10, CorGrupo(g)
+            End If
+            Celula ws.Cells(r, c0 + 1), x(2), False, 10, RGB(34, 43, 54)
+            ws.Cells(r, c0 + 1).WrapText = True
+            Celula ws.Cells(r, c0 + 2), x(3), False, 9, RGB(107, 119, 133)
+            LinhaFina ws.Range(ws.Cells(r, c0), ws.Cells(r, c0 + 2))
+        End If
+    Next x
+    If n > 0 Then r = r + 2
+End Sub
+
+' assunto de cada parâmetro (coluna Assunto da T_PARAM; o número dá a ordem)
+Private Function AssuntoParam(nome As String) As String
+    Dim n As String
+    n = Norm(nome)
+    If n Like "*(automatico)*" Then
+        AssuntoParam = "8. Automáticos (não mexer)"
+    ElseIf n Like "mes dos bcs*" Or n Like "atualizar a partir de*" Or n Like "bc de partida*" Or n Like "abas que a macro*" Then
+        AssuntoParam = "1. Todo mês"
+    ElseIf n Like "pasta*" Then
+        AssuntoParam = "6. Pastas"
+    ElseIf n Like "exportar*" Or n Like "c_diretos para operacao*" Then
+        AssuntoParam = "2. Operação (C_DIRETOS)"
+    ElseIf n Like "preencher*" Or n Like "principal*" Then
+        AssuntoParam = "3. Principal"
+    ElseIf n Like "% mo*" Then
+        AssuntoParam = "4. % de pessoas"
+    ElseIf n Like "pecld*" Or n Like "conferencia*" Or n Like "contas liberadas*" Then
+        AssuntoParam = "5. PECLD, contas e conferência"
+    Else
+        AssuntoParam = "7. Fixos"
+    End If
+End Function
+
+' T_PARAM: coluna Assunto, linhas em ordem de assunto e a coluna Valor em azul (nenhum valor muda)
+Private Function OrganizarParametros() As Boolean
+    Dim lo As ListObject, i As Long, cA As Long, cP As Long, cV As Long, a As String, ant As String, rg As Range
+    On Error GoTo Sair
+    Set lo = AcharTabela(ThisWorkbook, "T_PARAM")
+    If lo Is Nothing Then Exit Function
+    If lo.DataBodyRange Is Nothing Then Exit Function
+    LimparFiltroTab lo
+    If IdxCol(lo, "Assunto") = 0 Then
+        lo.ListColumns.Add 1
+        lo.ListColumns(1).Name = "Assunto"
+        lo.ListColumns(1).DataBodyRange.NumberFormat = "General"
+        lo.ListColumns(1).Range.ColumnWidth = 32
+    End If
+    cA = IdxCol(lo, "Assunto"): cP = IdxCol(lo, "Parâmetro"): cV = IdxCol(lo, "Valor")
+    If cP = 0 Or cV = 0 Then Exit Function
+    For i = 1 To lo.ListRows.Count
+        lo.DataBodyRange.Cells(i, cA).Value = AssuntoParam(Txt(lo.DataBodyRange.Cells(i, cP).Value))
+    Next i
+    With lo.Sort
+        .SortFields.Clear
+        .SortFields.Add Key:=lo.ListColumns(cA).DataBodyRange, SortOn:=xlSortOnValues, Order:=xlAscending
+        .Header = xlYes
+        .Apply
+        .SortFields.Clear
+    End With
+    For i = 1 To lo.ListRows.Count
+        Set rg = lo.DataBodyRange.Rows(i)
+        a = Txt(rg.Cells(1, cA).Value)
+        rg.Cells(1, cV).Interior.Color = IIf(Left$(a, 1) = "8", RGB(240, 242, 244), RGB(220, 233, 247))
+        rg.Cells(1, cA).Font.Bold = (a <> ant)
+        rg.Cells(1, cA).Font.Color = IIf(a <> ant, RGB(31, 50, 71), RGB(163, 172, 182))
+        With rg.Borders(xlEdgeTop)
+            .LineStyle = xlContinuous
+            .Weight = IIf(a <> ant, xlMedium, xlThin)
+            .Color = IIf(a <> ant, RGB(143, 163, 184), RGB(217, 222, 228))
+        End With
+        ant = a
+    Next i
+    OrganizarParametros = True
+Sair:
+End Function
+
+'------------------------------------------------------------------------------------------
+' tópico da diferença, pela 1ª causa provável (texto de CausaDRE)
+Private Function TopicoDaCausa(causa As String) As String
+    Dim p() As String, s As String
+    If causa = "" Then Exit Function
+    p = Split(causa, "; "): s = p(0)
+    If s Like "PESSOAS da Principal*" Then
+        TopicoDaCausa = "% de pessoas"
+    ElseIf s Like "ROL: *" Then
+        TopicoDaCausa = "ROL sem cliente"
+    ElseIf s Like "C_DIRETOS: *sem cliente*" Then
+        TopicoDaCausa = "C_DIRETOS sem cliente"
+    ElseIf s Like "a C_DIRETOS tem *" Then
+        TopicoDaCausa = "Conta fora da C_DIRETOS"
+    ElseIf s Like "PECLD: *" Then
+        TopicoDaCausa = "PECLD"
+    ElseIf s Like "o rateio de ocupação*" Then
+        TopicoDaCausa = "Ocupação"
+    ElseIf s Like "a coluna da Principal é =0*" Then
+        TopicoDaCausa = "Classificação (=0)"
+    Else
+        TopicoDaCausa = "Outros"
+    End If
+End Function
+
+' T_CONF_DET da v20 (sem a coluna Tópico): cria a coluna e preenche pela causa
+Private Sub PrepararDetalhe()
+    Dim lo As ListObject, i As Long, c As Long
+    Set lo = AcharTabela(ThisWorkbook, "T_CONF_DET")
+    If lo Is Nothing Then Exit Sub
+    LimparFiltroTab lo
+    If IdxCol(lo, "Tópico") > 0 Then Exit Sub
+    lo.ListColumns.Add 3
+    lo.ListColumns(3).Name = "Tópico"
+    If lo.DataBodyRange Is Nothing Then Exit Sub
+    lo.ListColumns(3).DataBodyRange.NumberFormat = "General"
+    c = IdxCol(lo, "Causa provável")
+    For i = 1 To lo.ListRows.Count
+        lo.DataBodyRange.Cells(i, 3).Value = TopicoDaCausa(Txt(lo.DataBodyRange.Cells(i, c).Value))
+    Next i
+End Sub
+
+' v20: a T_CONF ficava na aba CONFERENCIA. Agora ela fica na CONFERENCIA_DADOS (oculta) e a CONFERENCIA é o painel
+Private Sub SepararDadosConf()
+    Dim lo As ListObject, ws As Worksheet
+    Set lo = AcharTabela(ThisWorkbook, "T_CONF")
+    If lo Is Nothing Then Exit Sub
+    LimparFiltroTab lo
+    Set ws = lo.Parent
+    If Norm(ws.Name) = "conferencia" Then
+        If Not AbaPorNome("CONFERENCIA_DADOS") Is Nothing Then Err.Raise vbObjectError + 522, , "já existe uma aba CONFERENCIA_DADOS sem a tabela T_CONF: renomeie essa aba"
+        ws.Name = "CONFERENCIA_DADOS"
+    End If
+End Sub
+
+' endereço (com a aba) dos dados de uma coluna da tabela
+Private Function RefCol(lo As ListObject, nome As String) As String
+    RefCol = "'" & lo.Parent.Name & "'!" & lo.ListColumns(IdxCol(lo, nome)).DataBodyRange.Address
+End Function
+
+' aba CONFERENCIA (v21): 1) unidades × tópico; 2) uma unidade, com o que fazer em cada tópico. É só leitura:
+' tudo sai por fórmula da T_CONF e da T_CONF_DET, no mês e na unidade escolhidos nas células azuis.
+Private Sub MontarPainelConf()
+    Dim loC As ListObject, loD As ListObject, loB As ListObject, ws As Worksheet, wsAnt As Object
+    Dim unids As New Collection, v As Variant, i As Long, u As String, mes As Long, m As Long, pior As String, vPior As Double
+    On Error GoTo Falhou
+    Set wsAnt = ActiveSheet
+    SepararDadosConf
+    Set loC = TabelaConferencia("CONFERENCIA_DADOS", "T_CONF", CAB_CONF, "Dados da aba CONFERENCIA (1 linha por unidade). Não mexer.")
+    Set loD = TabelaConferencia("CONFERENCIA_DETALHE", "T_CONF_DET", CAB_DET, "Diferença A01 - DRE por linha da DRE e mês (a DRE é a soma da Principal).")
+    Set loB = AcharTabela(ThisWorkbook, "T_BCS")
+    If Not loB Is Nothing Then
+        For i = 1 To loB.ListRows.Count
+            u = Trim$(Txt(loB.DataBodyRange.Cells(i, IdxCol(loB, "Unidade BC")).Value))
+            If u <> "" Then GuardarSeNovo unids, UCase$(u), u
+        Next i
+    End If
+    v = loC.DataBodyRange.Value
+    For i = 1 To UBound(v, 1)
+        u = Trim$(Txt(v(i, 1)))
+        If u <> "" Then GuardarSeNovo unids, UCase$(u), u
+        m = PrimeiroDia(v(i, 3))
+        If m > mes Then mes = m
+    Next i
+    If mes = 0 Then mes = CLng(DateSerial(Year(Date), Month(Date), 1))
+    For i = 1 To UBound(v, 1)                         ' começa pela unidade com a maior diferença do mês
+        If PrimeiroDia(v(i, 3)) = mes And Abs(NumOuZero(v(i, 5))) > vPior Then vPior = Abs(NumOuZero(v(i, 5))): pior = Trim$(Txt(v(i, 1)))
+    Next i
+    If unids.Count = 0 Then unids.Add "(sem unidades na aba BCS)"
+    If pior = "" Then pior = unids(1)
+
+    Set ws = AbaPorNome("CONFERENCIA")
+    If ws Is Nothing Then
+        Set ws = ThisWorkbook.Worksheets.Add(Before:=loD.Parent)
+        ws.Name = "CONFERENCIA"
+    Else
+        LimparAba ws
+    End If
+    ws.Activate
+    ActiveWindow.FreezePanes = False
+    ActiveWindow.DisplayGridlines = False
+    DesenharPainel ws, unids, mes, pior, _
+        Array(RefCol(loC, "Unidade"), RefCol(loC, "Situação"), RefCol(loC, "Mês do BC"), RefCol(loC, "O que falta (maiores diferenças do mês)"), RefCol(loC, "Arquivo conferido"), RefCol(loC, "Conferido em")), _
+        Array(RefCol(loD, "Unidade"), RefCol(loD, "Competência"), RefCol(loD, "Tópico"), RefCol(loD, "Diferença (A01 - DRE)"))
+    If AbaPorNome("INICIO") Is Nothing Then ws.Range("A3").Hyperlinks.Delete: ws.Range("A3").ClearContents
+    ws.Range("A1").Select
+    loC.Parent.Tab.Color = CorGrupo("D")
+    loC.Parent.Visible = xlSheetHidden
+    ws.Calculate
+    On Error Resume Next
+    wsAnt.Activate
+    Exit Sub
+Falhou:
+    MsgBox "Não consegui montar o painel da aba CONFERENCIA: " & Err.Description & vbLf & _
+           "As diferenças estão na aba CONFERENCIA_DETALHE.", vbExclamation, "Conferência"
+End Sub
+
+' c = colunas da T_CONF (unidade, situação, mês, o que falta, arquivo, conferido em); d = da T_CONF_DET (unidade, mês, tópico, diferença)
+Private Sub DesenharPainel(ws As Worksheet, unids As Collection, mes As Long, unidIni As String, c As Variant, d As Variant)
+    Dim tp() As String, fz() As String, onde() As String, i As Long, k As Long, r As Long, r1 As Long, r2 As Long, rU As Long, t1 As Long, t2 As Long
+    Dim escuro As Long, normal As Long, cinza As Long, azul As Long, L As String, nf As String, pos As String, cu As String
+    escuro = RGB(31, 50, 71): normal = RGB(34, 43, 54): cinza = RGB(107, 119, 133): azul = RGB(220, 233, 247)
+    nf = "#,##0;[Red]-#,##0;""–"""
+    tp = Split(TOPICOS, "|"): fz = Split(TOP_FAZER, "|"): onde = Split(TOP_ONDE, "|")
+    ws.Columns("A").ColumnWidth = 27: ws.Columns("B").ColumnWidth = 18: ws.Columns("C:J").ColumnWidth = 15: ws.Columns("K").ColumnWidth = 18
+    PintarTopo ws, 11, "Conferência DRE × A01", "Resultado (só ler). Escolha o mês e a unidade nas células azuis; o resto se ajusta.", "R"
+
+    Celula ws.Range("A5"), "Mês", True, 10, normal
+    Celula ws.Range("B5"), CDate(mes), True, 11, RGB(27, 79, 134)
+    ws.Range("B5").NumberFormat = "mm/yyyy"
+    For i = 0 To Month(CDate(mes)) - 1                ' meses do ano do BC, para a lista
+        ws.Cells(5 + i, 13).Value = DateSerial(Year(CDate(mes)), Month(CDate(mes)) - i, 1)
+        ws.Cells(5 + i, 13).NumberFormat = "mm/yyyy"
+    Next i
+    ws.Columns("M").Hidden = True
+    ws.Range("B5").Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:="=$M$5:$M$" & 4 + Month(CDate(mes))
+
+    ' 1) todas as unidades
+    Celula ws.Range("A7"), "1. Todas as unidades: quanto falta, por tópico (R$)", True, 12, escuro
+    Titulos ws, 8, 1, "Unidade|Situação|" & TOPICOS & "|Total", RGB(68, 84, 106)
+    ws.Rows(8).RowHeight = 32
+    r1 = 9: r2 = 8 + unids.Count
+    For r = r1 To r2
+        ws.Rows(r).RowHeight = 19
+        Celula ws.Cells(r, 1), unids(r - 8), True, 10, normal
+        pos = "MATCH($A" & r & "," & c(0) & ",0)"
+        Celula ws.Cells(r, 2), "=IF(COUNTIF(" & c(0) & ",$A" & r & ")=0,""não conferido"",IF(N(INDEX(" & c(2) & "," & pos & "))<$B$5,""não conferido""," & _
+               "IF(AND(INDEX(" & c(2) & "," & pos & ")=$B$5,INDEX(" & c(1) & "," & pos & ")=""A01 COM ERRO""),""A01 COM ERRO""," & _
+               "IF(COUNTIFS(" & d(0) & ",$A" & r & "," & d(1) & ",$B$5)=0,""FECHADO"",""PENDENTE""))))", True, 9, cinza
+        For k = 0 To 7
+            L = Chr$(67 + k)
+            Celula ws.Cells(r, 3 + k), "=IF($B" & r & "=""não conferido"","""",SUMIFS(" & d(3) & "," & d(0) & ",$A" & r & "," & d(1) & ",$B$5," & d(2) & "," & L & "$8))", False, 10, normal
+        Next k
+        Celula ws.Cells(r, 11), "=IF($B" & r & "=""não conferido"","""",SUM($C" & r & ":$J" & r & "))", True, 10, normal
+        LinhaFina ws.Range(ws.Cells(r, 1), ws.Cells(r, 11))
+    Next r
+    ws.Range(ws.Cells(r1, 3), ws.Cells(r2, 11)).NumberFormat = nf
+    ws.Range(ws.Cells(r1, 3), ws.Cells(r2, 11)).HorizontalAlignment = xlRight
+    ws.Range(ws.Cells(r1, 2), ws.Cells(r2, 2)).HorizontalAlignment = xlCenter
+    Celula ws.Cells(r2 + 1, 1), "Vermelho forte: R$ 100 mil ou mais. Custo é negativo: diferença negativa em linha de custo = custo que não chegou à Principal.", False, 9, cinza
+
+    ' 2) uma unidade
+    rU = r2 + 3
+    Celula ws.Cells(rU, 1), "2. Uma unidade: o que fazer, por tópico", True, 12, escuro
+    Celula ws.Cells(rU + 1, 1), "Unidade escolhida", True, 10, normal
+    Celula ws.Cells(rU + 1, 2), unidIni, True, 11, RGB(27, 79, 134)
+    ws.Range(ws.Cells(rU + 1, 2), ws.Cells(rU + 1, 3)).Merge
+    ws.Range(ws.Cells(rU + 1, 2), ws.Cells(rU + 1, 3)).Interior.Color = azul
+    ws.Range("B5").Interior.Color = azul
+    ws.Cells(rU + 1, 2).HorizontalAlignment = xlCenter: ws.Range("B5").HorizontalAlignment = xlCenter
+    ws.Cells(rU + 1, 2).Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:="=$A$" & r1 & ":$A$" & r2
+    ws.Rows(rU + 1).RowHeight = 24
+    Botao ws, ws.Range(ws.Cells(rU + 1, 10), ws.Cells(rU + 1, 11)), "Ver linha a linha", "VerDetalheUnidade", CorGrupo("R")
+    cu = "$B$" & rU + 1
+    pos = "MATCH(" & cu & "," & c(0) & ",0)"
+    Celula ws.Cells(rU + 2, 1), "Arquivo conferido", False, 9, cinza
+    Celula ws.Cells(rU + 2, 2), "=IFERROR(TRIM(RIGHT(SUBSTITUTE(INDEX(" & c(4) & "," & pos & "),""\"",REPT("" "",250)),250))&""  em ""&TEXT(INDEX(" & c(5) & "," & pos & "),""dd/mm"")&"" ""&TEXT(INDEX(" & c(5) & "," & pos & "),""hh:mm""),""ainda não conferida"")", False, 9, cinza
+    Celula ws.Cells(rU + 3, 1), "Aviso", False, 9, cinza
+    Celula ws.Cells(rU + 3, 2), "=IFERROR(IF(OR(INDEX(" & c(1) & "," & pos & ")=""NÃO CONFERIDO"",INDEX(" & c(1) & "," & pos & ")=""A01 COM ERRO""),INDEX(" & c(3) & "," & pos & "),""-""),""-"")", False, 9, RGB(156, 43, 30)
+    With ws.Range(ws.Cells(rU + 3, 2), ws.Cells(rU + 3, 11))
+        .Merge: .WrapText = True: .HorizontalAlignment = xlLeft
+    End With
+    ws.Rows(rU + 3).RowHeight = 26
+
+    t1 = rU + 6: t2 = t1 + 7
+    Titulos ws, t1 - 1, 1, "Tópico|Falta no mês (R$)|Linhas|% do total|O que fazer|||Onde|||Meses anteriores (R$)", RGB(68, 84, 106)
+    ws.Rows(t1 - 1).RowHeight = 32
+    For k = 0 To 7
+        r = t1 + k
+        ws.Rows(r).RowHeight = 28
+        Celula ws.Cells(r, 1), tp(k), True, 10, normal
+        Celula ws.Cells(r, 2), "=SUMIFS(" & d(3) & "," & d(0) & "," & cu & "," & d(1) & ",$B$5," & d(2) & ",$A" & r & ")", True, 10, normal
+        Celula ws.Cells(r, 3), "=COUNTIFS(" & d(0) & "," & cu & "," & d(1) & ",$B$5," & d(2) & ",$A" & r & ")", False, 10, normal
+        Celula ws.Cells(r, 4), "=IF($B$" & t2 + 1 & "=0,0,$B" & r & "/$B$" & t2 + 1 & ")", False, 10, normal
+        Celula ws.Cells(r, 5), "=IF($C" & r & "+ABS($K" & r & ")=0,""nada a fazer"",""" & fz(k) & """)", False, 10, normal
+        Celula ws.Cells(r, 8), "=IF($C" & r & "+ABS($K" & r & ")=0,"""",""" & onde(k) & """)", False, 9, cinza
+        Celula ws.Cells(r, 11), "=SUMIFS(" & d(3) & "," & d(0) & "," & cu & "," & d(1) & ",""<""&$B$5," & d(2) & ",$A" & r & ")", False, 10, normal
+        ws.Range(ws.Cells(r, 5), ws.Cells(r, 7)).Merge: ws.Cells(r, 5).WrapText = True
+        ws.Range(ws.Cells(r, 8), ws.Cells(r, 10)).Merge: ws.Cells(r, 8).WrapText = True
+        LinhaFina ws.Range(ws.Cells(r, 1), ws.Cells(r, 11))
+    Next k
+    r = t2 + 1
+    ws.Range(ws.Cells(r, 1), ws.Cells(r, 11)).Interior.Color = RGB(238, 241, 244)
+    ws.Rows(r).RowHeight = 22
+    Celula ws.Cells(r, 1), "Total", True, 10, normal
+    Celula ws.Cells(r, 2), "=SUM(B" & t1 & ":B" & t2 & ")", True, 10, normal
+    Celula ws.Cells(r, 3), "=SUM(C" & t1 & ":C" & t2 & ")", True, 10, normal
+    Celula ws.Cells(r, 11), "=SUM(K" & t1 & ":K" & t2 & ")", True, 10, normal
+    ws.Range(ws.Cells(t1, 2), ws.Cells(r, 2)).NumberFormat = nf
+    ws.Range(ws.Cells(t1, 11), ws.Cells(r, 11)).NumberFormat = nf
+    ws.Range(ws.Cells(t1, 3), ws.Cells(r, 3)).NumberFormat = "0;-0;""–"""
+    ws.Range(ws.Cells(t1, 4), ws.Cells(r, 4)).NumberFormat = "0%;-0%;""–"""
+    ws.Range(ws.Cells(t1, 3), ws.Cells(r, 4)).HorizontalAlignment = xlCenter
+
+    ws.Range("B8:K8").HorizontalAlignment = xlCenter
+    ws.Range(ws.Cells(t1 - 1, 2), ws.Cells(t1 - 1, 4)).HorizontalAlignment = xlCenter
+    ws.Cells(t1 - 1, 11).HorizontalAlignment = xlCenter
+
+    ' cores: sem função nem separador na fórmula (a formatação condicional usa o idioma do Excel);
+    ' a referência relativa vale a partir da célula ativa, por isso o Select antes de cada uma
+    ws.Range("B" & r1).Select
+    CorSe ws.Range("B" & r1 & ":B" & r2), "=$B" & r1 & "=""PENDENTE""", RGB(251, 227, 223), RGB(156, 43, 30)
+    CorSe ws.Range("B" & r1 & ":B" & r2), "=$B" & r1 & "=""A01 COM ERRO""", RGB(251, 227, 223), RGB(156, 43, 30)
+    CorSe ws.Range("B" & r1 & ":B" & r2), "=$B" & r1 & "=""FECHADO""", RGB(221, 241, 230), RGB(30, 107, 72)
+    ws.Range("C" & r1).Select
+    CorSe ws.Range("C" & r1 & ":J" & r2), "=($B" & r1 & "<>""não conferido"")*((C" & r1 & "<=-100000)+(C" & r1 & ">=100000))>0", RGB(246, 201, 193), -1
+    CorSe ws.Range("C" & r1 & ":J" & r2), "=($B" & r1 & "<>""não conferido"")*(C" & r1 & "<>0)>0", RGB(252, 235, 232), -1
+    ws.Range("A" & t1).Select
+    CorSe ws.Range("A" & t1 & ":K" & t2), "=($C" & t1 & "=0)*($K" & t1 & "=0)>0", -1, RGB(163, 172, 182)
+    With ws.PageSetup
+        .Orientation = xlLandscape: .Zoom = False: .FitToPagesWide = 1: .FitToPagesTall = 1
+    End With
+End Sub
+
+Private Sub CorSe(rg As Range, f As String, fundo As Long, fonte As Long)
+    With rg.FormatConditions.Add(Type:=xlExpression, Formula1:=f)
+        If fundo >= 0 Then .Interior.Color = fundo
+        If fonte >= 0 Then .Font.Color = fonte
+        .StopIfTrue = True
+    End With
 End Sub
 
 '------------------------------------------------------------------------------------------
@@ -3921,13 +4654,15 @@ Private Sub CriarParamSeFaltar(nome As String, valor As String, descricao As Str
         Next i
     End If
     For i = 1 To lo.ListColumns.Count                  ' 1ª coluna que não é Parâmetro nem Valor = descrição
-        If i <> cP And i <> cV Then cD = i: Exit For
+        If i <> cP And i <> cV And Norm(lo.ListColumns(i).Name) <> "assunto" Then cD = i: Exit For
     Next i
     With lo.ListRows.Add
         .Range.Cells(1, cP).Value = nome
         .Range.Cells(1, cV).NumberFormat = "@"
         .Range.Cells(1, cV).Value = valor
         If cD > 0 Then .Range.Cells(1, cD).Value = descricao
+        cD = IdxCol(lo, "Assunto")
+        If cD > 0 Then .Range.Cells(1, cD).Value = AssuntoParam(nome)
     End With
 End Sub
 

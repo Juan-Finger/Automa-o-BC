@@ -140,7 +140,18 @@ O que falta para cada unidade bater com a A01, por linha da DRE e mês.
 - **Quando roda**: no fim de cada BC em `AtualizarBCs`, na volta da operação (`ImportarNomesOperacao`) e sozinha em **`ConferirBCs`** (BCs com Atualizar = SIM). `ConferirBCs` não muda nada: abre a cópia de trabalho só para leitura (BC já aberto: confere o que está na tela, com o que não foi salvo), recalcula na memória, confere e fecha sem salvar. Serve para conferir de novo depois de um ajuste feito à mão.
 - **Como confere**: para cada coluna da Principal ligada à A01 (linha 1 com o nº da linha da A01), menos os totais (coluna que só soma outras linhas), e cada mês até o mês do BC: A01 do mês × soma da coluna na Principal (o mesmo que a dinâmica da aba DRE atualizada). Diferença acima de `Conferência DRE × A01: tolerância (R$)` (padrão 1) entra no detalhe.
 - **Causa provável**, pela fórmula da coluna: lançamentos da C_DIRETOS / ROL com CHAVE fora da Principal (sem cliente); C_DIRETOS sem o valor da A01 (conta fora da aba); PESSOAS que não soma 100% no mês; rateio de ocupação ou de ROL que não soma 100%; PECLD; falta da linha MULTILOG; coluna `=0` com valor na A01 (classificação a rever com o FP&A).
-- **Na Base**: aba `CONFERENCIA` (tabela `T_CONF`, 1 linha por unidade: FECHADO / PENDENTE, linhas e valor da diferença no mês, meses anteriores com diferença, as 5 maiores diferenças com a causa) e aba `CONFERENCIA_DETALHE` (`T_CONF_DET`: unidade, mês, linha, rateio, A01, DRE, diferença, causa). Cada conferência troca só as linhas das unidades conferidas.
+- **Na Base** (v21): aba `CONFERENCIA`, só leitura, com o mês e a unidade escolhidos nas células azuis: (1) unidades × tópico; (2) uma unidade, com quanto falta, o que fazer e onde. Tópicos: % de pessoas, ROL sem cliente, C_DIRETOS sem cliente, conta fora da C_DIRETOS, PECLD, ocupação, classificação (`=0`) e outros. Diferença com mais de uma causa entra no tópico da primeira. Linha a linha: `CONFERENCIA_DETALHE` (`T_CONF_DET`, com a coluna Tópico). A `T_CONF` (1 linha por unidade) fica na aba oculta `CONFERENCIA_DADOS`. Cada conferência troca só as linhas das unidades conferidas.
+
+## Visual da Base (v21)
+
+`OrganizarBase` (rodar 1 vez; pode repetir, ex.: depois de criar uma aba) guarda antes uma cópia da Base em `_backup_Base` e:
+
+- cria a aba `INICIO`: situação da última conferência, passo a passo do mês com botões e lista das abas com link;
+- separa as abas por cor: azul = você preenche; verde = resultado (só ler); laranja = de-para e cadastros; cinza = consultas, ocultas (`MostrarAbasDados` mostra e oculta);
+- coloca 3 linhas no topo de cada aba (nome, para que serve, link para a `INICIO`). Aba que não é da automação fica como está;
+- na `PARAMETROS`, cria a coluna `Assunto` e agrupa as linhas por ela; a coluna `Valor` fica azul.
+
+Não muda dados, nomes de abas nem valores de parâmetros. Se der erro no meio: feche a Base sem salvar. `VerDetalheUnidade` (botão da `CONFERENCIA`) abre o detalhe filtrado na unidade escolhida.
 
 ## Encoding
 
