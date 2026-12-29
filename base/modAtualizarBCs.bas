@@ -2,7 +2,7 @@ Attribute VB_Name = "modAtualizarBCs"
 Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
-' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta)
+' Atualizar BCs - v12 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa; v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -2282,8 +2282,8 @@ End Sub
 '------------------------------------------------------------------------------------------
 ' % MO UNIDADE (v17): % de pessoas por cliente = quadro (pessoas por cargo e cliente) × salário médio do cargo.
 '  Base: QUADRO_MO (consulta da pasta "Pasta do quadro MO": Unidade | Competência | Cliente | Cargo | Quantidade)
-'        T_REGIAO (Unidade | Região) e T_SALARIO_CARGO (Região | Cargo | Salário médio), aba MO_SALARIOS.
-'  Peso do cliente = soma de quantidade × salário médio do cargo (salário da região da unidade; senão o da linha sem região).
+'        T_SALARIO_CARGO (Unidade | Cargo | Salário médio | Fonte), aba MO_SALARIOS (v19: por unidade, uma tabela só).
+'  Peso do cliente = soma de quantidade × salário médio do cargo NA UNIDADE (cargo repetido na unidade: vale a 1ª linha).
 '  Cargo sem salário no mês: o mês inteiro da unidade vai só pela quantidade (e avisa no LOG).
 '  Cliente INDIRETO ou vazio (supervisão, apoio): fica fora da conta = segue o % dos diretos.
 '  BC: T_MOP (CHAVE | COMPETENCIA | CLIENTE | DATA | NOME | %): a macro troca as linhas dos meses que podem mudar
@@ -2291,7 +2291,7 @@ End Sub
 Private Sub LerQuadroMO()
     Dim lo As ListObject, v As Variant, i As Long, cU As Long, cC As Long, cCli As Long, cCar As Long, cQ As Long, cErr As Long, cArq As Long
     Dim u As String, m As Long, cli As String, car As String, q As Double, sal As Double, k As String, j As Long, jm As Long
-    Dim regiao As New Collection, salario As New Collection, r As String, nLin As Long
+    Dim salario As New Collection, nLin As Long, avisoSal As String
 
     Set mQIdx = New Collection: Set mQMIdx = New Collection: mQN = 0: mQMN = 0: mQuadroUnid = ";"
     GarantirTabelasMO
@@ -2304,8 +2304,8 @@ Private Sub LerQuadroMO()
         AddLog "BASE", "% MO UNIDADE", "", Empty, 0, 0, 0, 0, "Quadro: a tabela QUADRO_MO precisa das colunas Unidade, Competência, Cliente, Cargo e Quantidade"
         Exit Sub
     End If
-    LerDePara "T_REGIAO", "Unidade", "Região", regiao
-    LerSalarios salario
+    avisoSal = LerSalarios(salario)
+    If avisoSal <> "" Then AddLog "BASE", "% MO UNIDADE", "", Empty, 0, 0, 0, 0, avisoSal
     v = lo.DataBodyRange.Value
     For i = 1 To UBound(v, 1)
         If cErr > 0 Then
@@ -2325,13 +2325,8 @@ Private Sub LerQuadroMO()
             mQMIdx.Add mQMN, k
         End If
         jm = mQMIdx(k)
-        r = "": If Existe(regiao, u) Then r = regiao(u)
         sal = 0
-        If Existe(salario, r & "|" & car) Then
-            sal = salario(r & "|" & car)
-        ElseIf Existe(salario, "|" & car) Then
-            sal = salario("|" & car)
-        End If
+        If Existe(salario, u & "|" & car) Then sal = salario(u & "|" & car)
         If sal <= 0 And InStr(";" & mQMSemSal(jm) & ";", ";" & Txt(v(i, cCar)) & ";") = 0 Then
             mQMSemSal(jm) = mQMSemSal(jm) & IIf(mQMSemSal(jm) = "", "", ";") & Txt(v(i, cCar))
         End If
@@ -2355,39 +2350,49 @@ Proxima:
     If nLin > 0 Then AddLog "BASE", "% MO UNIDADE", "", Empty, 0, 0, 0, 0, "Quadro lido: " & nLin & " linha(s), " & mQMN & " unidade(s) × mês"
 End Sub
 
-' T_REGIAO: Norm(Unidade) -> Norm(Região)
-Private Sub LerDePara(tabela As String, colDe As String, colPara As String, col As Collection)
-    Dim lo As ListObject, v As Variant, i As Long, a As Long, b As Long
-    Set lo = AcharTabela(ThisWorkbook, tabela)
-    If lo Is Nothing Then Exit Sub
-    If lo.DataBodyRange Is Nothing Then Exit Sub
-    a = IdxCol(lo, colDe): b = IdxCol(lo, colPara)
-    If a * b = 0 Then Exit Sub
-    v = lo.DataBodyRange.Value
-    For i = 1 To UBound(v, 1)
-        If Norm(Txt(v(i, a))) <> "" Then GuardarSeNovo col, Norm(Txt(v(i, a))), Norm(Txt(v(i, b)))
-    Next i
-End Sub
-
-' T_SALARIO_CARGO: "região|cargo" -> salário médio (região vazia = vale para unidade sem salário na sua região)
-Private Sub LerSalarios(col As Collection)
+' T_SALARIO_CARGO: "unidade|cargo" -> salário médio (v19). Devolve um aviso para o LOG ("" = ok)
+Private Function LerSalarios(col As Collection) As String
     Dim lo As ListObject, v As Variant, i As Long, a As Long, b As Long, c As Long
     Set lo = AcharTabela(ThisWorkbook, "T_SALARIO_CARGO")
-    If lo Is Nothing Then Exit Sub
-    If lo.DataBodyRange Is Nothing Then Exit Sub
-    a = IdxCol(lo, "Região"): b = IdxCol(lo, "Cargo"): c = IdxCol(lo, "Salário médio")
-    If a * b * c = 0 Then Exit Sub
+    If lo Is Nothing Then LerSalarios = "ATENÇÃO % MO: a Base não tem a tabela T_SALARIO_CARGO (aba MO_SALARIOS); o % vai só pela quantidade": Exit Function
+    a = IdxCol(lo, "Unidade"): b = IdxCol(lo, "Cargo"): c = IdxCol(lo, "Salário médio")
+    If a * b * c = 0 Then
+        LerSalarios = "ATENÇÃO % MO: a T_SALARIO_CARGO precisa das colunas Unidade, Cargo e Salário médio" & _
+                      IIf(IdxCol(lo, "Região") > 0, " (está no layout antigo, por Região: troque a coluna Região por Unidade, com o nome da unidade como na T_BCS)", "") & _
+                      "; o % vai só pela quantidade"
+        Exit Function
+    End If
+    If lo.DataBodyRange Is Nothing Then Exit Function
     v = lo.DataBodyRange.Value
     For i = 1 To UBound(v, 1)
-        If Norm(Txt(v(i, b))) <> "" And NumOuZero(v(i, c)) > 0 Then GuardarSeNovo col, Norm(Txt(v(i, a))) & "|" & Norm(Txt(v(i, b))), NumOuZero(v(i, c))
+        If Norm(Txt(v(i, a))) <> "" And Norm(Txt(v(i, b))) <> "" And NumOuZero(v(i, c)) > 0 Then GuardarSeNovo col, Norm(Txt(v(i, a))) & "|" & Norm(Txt(v(i, b))), NumOuZero(v(i, c))
     Next i
-End Sub
+End Function
 
-' cria na Base (aba MO_SALARIOS) as tabelas de região e salário médio, vazias, se não existirem
+' cria na Base (aba MO_SALARIOS) a tabela de salário médio por unidade e cargo, se não existir (v19).
+' A da v17 (T_REGIAO + T_SALARIO_CARGO por Região) é trocada só se não tem nenhum salário preenchido.
 Private Sub GarantirTabelasMO()
-    Dim ws As Worksheet, lo As ListObject, loB As ListObject, i As Long, cU As Long, n As Long
-    If Not AcharTabela(ThisWorkbook, "T_SALARIO_CARGO") Is Nothing And Not AcharTabela(ThisWorkbook, "T_REGIAO") Is Nothing Then Exit Sub
+    Dim ws As Worksheet, lo As ListObject, loR As ListObject, v As Variant, i As Long, c As Long, nSal As Long
     On Error GoTo Sair
+    Set lo = AcharTabela(ThisWorkbook, "T_SALARIO_CARGO")
+    If Not lo Is Nothing Then
+        If IdxCol(lo, "Unidade") > 0 Then Exit Sub
+        c = IdxCol(lo, "Salário médio")
+        If c > 0 And Not lo.DataBodyRange Is Nothing Then
+            v = lo.ListColumns(c).DataBodyRange.Value
+            If IsArray(v) Then
+                For i = 1 To UBound(v, 1)
+                    If NumOuZero(v(i, 1)) > 0 Then nSal = nSal + 1
+                Next i
+            ElseIf NumOuZero(v) > 0 Then
+                nSal = 1
+            End If
+        End If
+        If nSal > 0 Then Exit Sub                              ' já tem salário no layout antigo: o LOG avisa para trocar
+        Set loR = AcharTabela(ThisWorkbook, "T_REGIAO")
+        lo.Delete
+        If Not loR Is Nothing Then loR.Delete
+    End If
     On Error Resume Next
     Set ws = ThisWorkbook.Worksheets("MO_SALARIOS")
     On Error GoTo Sair
@@ -2395,33 +2400,17 @@ Private Sub GarantirTabelasMO()
         Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
         ws.Name = "MO_SALARIOS"
     End If
-    ws.Range("A1").Value = "% MO UNIDADE: região de cada unidade e salário médio por cargo (só no BC/Base, nunca vai para a operação)."
+    ws.Range("A1:H5").ClearContents
+    ws.Range("A1").Value = "% MO UNIDADE: salário médio por unidade e cargo (só na Base, nunca vai para a operação nem para o repositório)."
     ws.Range("A1").Font.Bold = True
-    If AcharTabela(ThisWorkbook, "T_REGIAO") Is Nothing Then
-        ws.Range("A3:B3").Value = Array("Unidade", "Região")
-        Set loB = AcharTabela(ThisWorkbook, "T_BCS")
-        If Not loB Is Nothing Then
-            cU = IdxCol(loB, "Unidade BC")
-            If cU > 0 And Not loB.DataBodyRange Is Nothing Then
-                For i = 1 To loB.ListRows.Count
-                    If Trim$(Txt(loB.DataBodyRange.Cells(i, cU).Value)) <> "" Then
-                        n = n + 1: ws.Cells(3 + n, 1).Value = Trim$(Txt(loB.DataBodyRange.Cells(i, cU).Value))
-                    End If
-                Next i
-            End If
-        End If
-        Set lo = ws.ListObjects.Add(xlSrcRange, ws.Range("A3").Resize(IIf(n > 0, n, 1) + 1, 2), , xlYes)
-        lo.Name = "T_REGIAO": lo.TableStyle = "TableStyleLight9"
-    End If
-    If AcharTabela(ThisWorkbook, "T_SALARIO_CARGO") Is Nothing Then
-        ws.Range("D3:F3").Value = Array("Região", "Cargo", "Salário médio")
-        Set lo = ws.ListObjects.Add(xlSrcRange, ws.Range("D3:F4"), , xlYes)
-        lo.Name = "T_SALARIO_CARGO": lo.TableStyle = "TableStyleLight9"
-        lo.ListColumns(3).DataBodyRange.NumberFormat = "#,##0.00"
-        ws.Range("H3").Value = "Região vazia = vale para as unidades que não têm o cargo na sua região."
-        ws.Range("H4").Value = "Sem salário para algum cargo, o mês da unidade é rateado só pela quantidade de pessoas (aviso no LOG)."
-    End If
-    ws.Columns("A:F").AutoFit
+    ws.Range("A3:D3").Value = Array("Unidade", "Cargo", "Salário médio", "Fonte")
+    Set lo = ws.ListObjects.Add(xlSrcRange, ws.Range("A3:D4"), , xlYes)
+    lo.Name = "T_SALARIO_CARGO": lo.TableStyle = "TableStyleLight9"
+    lo.ListColumns(3).DataBodyRange.NumberFormat = "#,##0.00"
+    ws.Range("F3").Value = "Unidade: como na coluna Unidade BC da T_BCS. Cargo: como no arquivo do quadro (acento, maiúscula e espaço sobrando não importam)."
+    ws.Range("F4").Value = "Cargo do quadro sem salário na unidade: o mês da unidade é rateado só pela quantidade de pessoas (ATENÇÃO no LOG)."
+    ws.Range("F5").Value = "Fonte: de onde veio o salário (ex.: provisório SJP 1). Só informativo."
+    ws.Columns("A:D").AutoFit
 Sair:
 End Sub
 
@@ -2430,7 +2419,7 @@ Private Function ProcessarMO(wb As Workbook, unidade As String, ByRef resumo As 
     Dim cData As Long, cNome As Long, cPct As Long, tot As Double, porQtd As Boolean, w As Double, qd As Double
     Dim nomes As New Collection, ant As New Collection, v As Variant, a As Double, semNome As String
     Dim mAnt As Long, txtMeses As String, nRep As Long, lista() As Long, nl As Long
-    Dim repN() As String, repP() As Double, nr As Long
+    Dim repN() As String, repP() As Double, nr As Long, ofic As New Collection, nomeT As String
 
     ProcessarMO = True
     u = Norm(unidade)
@@ -2452,7 +2441,7 @@ Private Function ProcessarMO(wb As Workbook, unidade As String, ByRef resumo As 
         AddLog unidade, "% MO UNIDADE", "", Empty, 0, 0, 0, 0, "% MO: T_MOP sem as colunas DATA, NOME e %; não preenchido"
         ProcessarMO = False: Exit Function
     End If
-    NomesDoBC wb, nomes
+    NomesDoBC wb, nomes, ofic
 
     m = mIniComp
     Do While m > 0 And m < mLimComp
@@ -2490,8 +2479,11 @@ Private Function ProcessarMO(wb As Workbook, unidade As String, ByRef resumo As 
                 For i = 1 To nl
                     j = lista(i)
                     w = IIf(porQtd, mQQtd(j), mQCusto(j)) / tot
-                    AddLinhaMOP lo, m, mQCli(j), w, cData, cNome, cPct
-                    k = LCase$(mQCli(j)): a = 0
+                    ' cliente do quadro como no DE do NOMES_SAP ou como o OFICIAL (nome da Principal): grava um DE (v19)
+                    nomeT = mQCli(j): k = LCase$(Trim$(nomeT))
+                    If Not Existe(nomes, k) And Existe(ofic, Norm(nomeT)) Then nomeT = ofic(Norm(nomeT)): k = LCase$(Trim$(nomeT))
+                    AddLinhaMOP lo, m, nomeT, w, cData, cNome, cPct
+                    a = 0
                     If Existe(ant, k) Then a = ant(k): ant.Remove k
                     AddLog unidade, "% MO UNIDADE", mQCli(j), CDate(m), 0, a, mQQtd(j), w, "% MO pelo quadro (" & Format$(mQQtd(j), "0.##") & " pessoa(s))"
                     If Not Existe(nomes, k) Then semNome = semNome & IIf(semNome = "", "", ", ") & mQCli(j)
@@ -2528,21 +2520,29 @@ Private Function ProcessarMO(wb As Workbook, unidade As String, ByRef resumo As 
     Loop
     If semNome <> "" Then
         ProcessarMO = False
-        AddLog unidade, "% MO UNIDADE", "", Empty, 0, 0, 0, 0, "ATENÇÃO % MO: cliente(s) do quadro que não estão no NOMES_SAP (CLIENTE fica ??, o % não chega à Principal): " & semNome
+        AddLog unidade, "% MO UNIDADE", "", Empty, 0, 0, 0, 0, "ATENÇÃO % MO: cliente(s) do quadro que não estão no NOMES_SAP, nem como DE nem como OFICIAL (CLIENTE fica ??, o % não chega à Principal): " & semNome
     End If
     If txtMeses <> "" Then resumo = resumo & "% MO " & txtMeses & IIf(semNome <> "", " (clientes fora do NOMES_SAP: ver LOG)", "") & ". "
     LigarPrincipalMO wb, unidade, lo, cData, resumo
 End Function
 
-Private Sub NomesDoBC(wb As Workbook, col As Collection)
-    Dim lo As ListObject, v As Variant, i As Long, c As Long
+' DE do NOMES_SAP (minúsculas) e, em ofic, Norm(OFICIAL) -> o 1º DE que leva a ele (v19)
+Private Sub NomesDoBC(wb As Workbook, col As Collection, ofic As Collection)
+    Dim lo As ListObject, v As Variant, i As Long, c As Long, o As Long
     Set lo = AcharTabela(wb, "NOMES_SAP")
     If lo Is Nothing Then Exit Sub
     If lo.DataBodyRange Is Nothing Then Exit Sub
     c = IdxCol(lo, "DE"): If c = 0 Then Exit Sub
-    v = lo.DataBodyRange.Columns(c).Value
+    o = IdxCol(lo, "OFICIAL")
+    v = lo.DataBodyRange.Value
+    If Not IsArray(v) Then Exit Sub
     For i = 1 To UBound(v, 1)
-        If Trim$(Txt(v(i, 1))) <> "" Then GuardarSeNovo col, LCase$(Trim$(Txt(v(i, 1)))), True
+        If Trim$(Txt(v(i, c))) <> "" Then
+            GuardarSeNovo col, LCase$(Trim$(Txt(v(i, c)))), True
+            If o > 0 Then
+                If Norm(Txt(v(i, o))) <> "" And Not IsError(v(i, o)) Then GuardarSeNovo ofic, Norm(Txt(v(i, o))), Trim$(Txt(v(i, c)))
+            End If
+        End If
     Next i
 End Sub
 
@@ -3426,6 +3426,7 @@ End Sub
 
 ' cria na T_PARAM as linhas de escolha que ainda não existem (nunca muda o valor de uma linha que já existe)
 Private Sub GarantirParametros()
+    GarantirTabelasMO                                        ' aba MO_SALARIOS com a T_SALARIO_CARGO (v19)
     CriarParamSeFaltar "Contas liberadas sem histórico", "", "UNIDADE|conta; ... entram no BC mesmo sem histórico na aba (ex.: CD SALVADOR|41102111). *|conta = todas as unidades"
     CriarParamSeFaltar "Abas que a macro atualiza", "TODAS", "TODAS ou só algumas, separadas por ; (OUTRAS RECEITAS; C_DIRETOS; ROL; PECLD; PRINCIPAL; OCUPAÇÃO; % MO UNIDADE). As outras abas do BC ficam como estão"
     CriarParamSeFaltar "BC de partida (modo CÓPIA)", "ORIGINAL", "ORIGINAL = parte do BC da pasta do mês. ÚLTIMA CÓPIA = parte da cópia de trabalho <BC>_ATUALIZADO da pasta de saída, com o que já foi preenchido nela"
