@@ -43,3 +43,15 @@ Também úteis: `/code-review` (bugs no diff), `/security-review` (vazamento de 
 ## Arquivos do usuário
 
 Arquivos enviados (BCs, Base) chegam em `/mnt/user-data/uploads/` ou na pasta de uploads da sessão. Descompacte num diretório próprio no scratchpad; leia com `python3 -I`. Entregáveis para o usuário (planilhas de diagnóstico, .bas novo) vão para a pasta de saída da sessão, nunca para o repositório.
+
+## Estado atual (atualize ao fim de cada etapa)
+
+Versão da macro: **v20** (cabeçalho do módulo e README têm o histórico).
+
+- **Fechamento**: cada rodada grava a conferência DRE × A01 nas abas CONFERENCIA / CONFERENCIA_DETALHE da Base; `ConferirBCs` confere de novo sem salvar. Para saber o que falta numa unidade, comece por essas abas (ou por `conferir-bc/scripts/conf_dre.py` nas cópias enviadas), não por análise manual.
+- **Esperando teste do usuário**:
+  - v19: demonstração do % MO UNIDADE só na SJP 1 (quadro jan–jun no modelo do arquivo de quadro, `Atualizar a partir de` = 2026.01, abas = `% MO UNIDADE`); conferir o T_MOP com a aba CONFERENCIA do arquivo de demonstração. Na T_sm da SJP 1 o cargo LÍDER (com acento) está sem salário, por isso hoje pesa zero.
+  - v20: rodar `ConferirBCs` nas 12 e comparar com a prévia enviada.
+- **Pendências de estrutura** (aparecem na conferência): unidades sem % de pessoas em meses recentes; OCUPAÇÃO de uma unidade que não soma 100%; colunas `=0` na Principal com valor na A01 (classificação a rever com o FP&A); C_DIRETOS sem cliente esperando a operação.
+- **Depois**: salários reais por unidade na `T_SALARIO_CARGO` (hoje provisórios: SJP 1 + Barueri); padronizar o arquivo de quadro da operação; layout da T_PCLD igual entre unidades; duplicados no NOMES_SAP.
+- **Lição v18.2**: a macro não preenche meses anteriores sem o parâmetro `Preencher meses anteriores que faltam no BC` = SIM (duplicava a C_DIRETOS onde havia lançamentos sem Código Conta).

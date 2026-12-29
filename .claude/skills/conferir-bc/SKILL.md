@@ -32,3 +32,14 @@ O script usa os **valores salvos** no arquivo: se o usuário mexeu e não recalc
 - Valores em formato brasileiro (1.234,56).
 - Não copie nomes de pessoas das abas de pessoal. Clientes (empresas) podem aparecer.
 - Se um problema se repete em várias unidades, sugira corrigir na macro (ver skill `comparar-bcs`) em vez de unidade por unidade.
+
+## Conferência DRE × A01 (mesma regra da macro v20)
+
+`scripts/conf_dre.py` reproduz em Python a conferência que a macro grava nas abas CONFERENCIA / CONFERENCIA_DETALHE
+(A01 × soma da coluna da Principal por linha e mês, sem totais, com a causa provável pela fórmula da coluna):
+
+```bash
+python3 -I .claude/skills/conferir-bc/scripts/conf_dre.py "<pasta>/CD ... 2611_ATUALIZADO.xlsx" [saida.json]
+```
+
+Use para conferir cópias enviadas pelo usuário sem o Excel, ou para comparar com o que a macro gravou na Base.
