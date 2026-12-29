@@ -3,7 +3,8 @@ Option Explicit
 Private Const TOL As Double = 0.05
 '==========================================================================================
 ' Atualizar BCs - v21 (v8: desempenho; v9: PECLD; v10: contas liberadas; v11: exporta C_DIRETOS p/ operação; v12: volta do NOME; v13: clientes na Principal; v14: ocupação do Power BI, arredondada; cria na PARAMETROS as linhas de escolha que faltarem; v15: PECLD com Estorno do relatório do mês anterior e conferência com a A01; escolha das abas e partida da última cópia; tempos por etapa;
-'   v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base; v20: conferência DRE × A01 por unidade, no fim da rodada, na volta da operação e avulsa em ConferirBCs; v21: visual da Base (OrganizarBase: aba INICIO, cores, PARAMETROS por assunto) e CONFERENCIA por tópicos; v21.1: sem impressora não para mais)
+'   v16: exportação só do que falta identificar e 1 cópia de trabalho por BC, com versões; v17: % MO UNIDADE pelo quadro × salário médio do cargo; v18: clientes novos com receita entram na Principal; v18.1: corrige nome repetido ChaveDoc; v18.2: meses anteriores que faltam no BC só com parâmetro, nunca onde o BC tem linha sem conta; v19: salário médio do cargo por unidade, numa tabela só na Base; v20: conferência DRE × A01 por unidade, no fim da rodada, na volta da operação e avulsa em ConferirBCs; v21: visual da Base (OrganizarBase: aba INICIO, cores, PARAMETROS por assunto) e CONFERENCIA por tópicos; v21.1: sem impressora não para mais;
+'   v21.2: exemplos de preenchimento (aba EXEMPLOS, coluna na PARAMETROS e dica na célula), larguras de coluna e texto longo sem cortar)
 ' Preenche as tabelas T_OutrasReceitas (aba OUTRAS RECEITAS) e C_Diretos (aba C_DIRETOS)
 ' de cada BC marcado na aba BCS com as linhas da unidade nas tabelas OUTRAS_RECEITAS e
 ' C_DIRETOS deste arquivo (Base_Plano_CD).
@@ -64,6 +65,7 @@ Private mConfTol As Double                   ' diferença mínima (R$) que aparece
 Private Const CAB_CONF As String = "Unidade|Situação|Mês do BC|Linhas com diferença no mês|Diferença no mês (A01 - DRE)|Meses anteriores com diferença|O que falta (maiores diferenças do mês)|Arquivo conferido|Conferido em"
 Private Const CAB_DET As String = "Unidade|Competência|Tópico|Linha da DRE|Rateio|A01|DRE|Diferença (A01 - DRE)|Causa provável"
 ' visual da Base (v21)
+Private Const TIT_EXEMPLOS As String = "Exemplos de preenchimento"
 Private Const TIT_INICIO As String = "Base Plano CD: Business Control dos CDs"
 Private Const TOPICOS As String = "% de pessoas|ROL sem cliente|C_DIRETOS sem cliente|Conta fora da C_DIRETOS|PECLD|Ocupação|Classificação (=0)|Outros"
 Private Const TOP_FAZER As String = "Preencher o % do mês até somar 100%|Preencher o NOME; se não existir, cadastrar|Enviar para a operação e importar a volta|Incluir a conta na exportação do Plano e na aba CONTAS|Comparar a aba PECLD do BC com a A01|Conferir se o mês soma 100%|Rever a fórmula ou a classificação|Ver a causa na CONFERENCIA_DETALHE"
@@ -603,25 +605,9 @@ Private Sub GravarConferencia()
     SepararDadosConf
     Set lo = TabelaConferencia("CONFERENCIA_DADOS", "T_CONF", CAB_CONF, "Dados da aba CONFERENCIA (1 linha por unidade). Não mexer.")
     TrocarLinhas lo, unids, mConf, mConfN
-    lo.ListColumns(3).DataBodyRange.NumberFormat = "mm/yyyy"
-    lo.ListColumns(5).DataBodyRange.NumberFormat = "#,##0.00"
-    lo.ListColumns(9).DataBodyRange.NumberFormat = "dd/mm/yyyy hh:mm"
     PrepararDetalhe
     Set lo = TabelaConferencia("CONFERENCIA_DETALHE", "T_CONF_DET", CAB_DET, "Diferença A01 - DRE por linha da DRE e mês (a DRE é a soma da Principal).")
     TrocarLinhas lo, unids, mDet, mDetN
-    lo.ListColumns(2).DataBodyRange.NumberFormat = "mm/yyyy"
-    For i = 6 To 8
-        lo.ListColumns(i).DataBodyRange.NumberFormat = "#,##0.00;[Red]-#,##0.00"
-        lo.ListColumns(i).Range.ColumnWidth = 18
-    Next i
-    lo.ListColumns(1).Range.ColumnWidth = 20
-    lo.ListColumns(3).Range.ColumnWidth = 27
-    lo.ListColumns(4).Range.ColumnWidth = 30
-    lo.ListColumns(5).Range.ColumnWidth = 18
-    lo.ListColumns(9).Range.ColumnWidth = 100
-    lo.ListColumns(9).DataBodyRange.WrapText = True              ' causa longa quebra na célula, sem cortar
-    lo.DataBodyRange.VerticalAlignment = xlCenter
-    lo.DataBodyRange.EntireRow.AutoFit
     MontarPainelConf
     Exit Sub
 Falhou:
@@ -714,11 +700,13 @@ Public Sub OrganizarBase()
     End If
     PrepararDetalhe
     MontarPainelConf
+    MontarExemplos
+    PorDicasColunas
 
     Set info = InfoAbas()
     For Each x In info
         Set ws = ThisWorkbook.Worksheets(CStr(x(0)))
-        If Norm(ws.Name) <> "conferencia" And x(1) <> "O" Then      ' aba que não é da automação fica como está
+        If Norm(ws.Name) <> "conferencia" And Norm(ws.Name) <> "exemplos" And x(1) <> "O" And x(1) <> "X" Then      ' aba que não é da automação fica como está
             If Not CabecalhoAba(ws, CStr(x(1)), CStr(x(2))) Then erros = erros & vbLf & ws.Name & ": não consegui colocar o cabeçalho (aba protegida?)"
         End If
     Next x
@@ -727,11 +715,12 @@ Public Sub OrganizarBase()
     ' ordem: INICIO, você preenche, resultado, cadastros, outras, consultas
     If wsI.Index > 1 Then wsI.Move Before:=ThisWorkbook.Sheets(1)
     Set ultima = wsI
-    ordem = Array("V", "R", "C", "O", "D")
-    For k = 0 To 4
+    ordem = Array("V", "R", "C", "O", "D", "X")
+    For k = 0 To 5
         For Each x In info
             If x(1) = ordem(k) Then
                 Set ws = ThisWorkbook.Worksheets(CStr(x(0)))
+                ws.Visible = xlSheetVisible
                 ws.Move After:=ultima
                 Set ultima = ws
             End If
@@ -740,7 +729,7 @@ Public Sub OrganizarBase()
     wsI.Activate
     wsI.Range("A1").Select
     For Each x In info
-        If x(1) = "D" Then ThisWorkbook.Worksheets(CStr(x(0))).Visible = xlSheetHidden
+        If x(1) = "D" Or x(1) = "X" Then ThisWorkbook.Worksheets(CStr(x(0))).Visible = xlSheetHidden
     Next x
 Limpeza:
     Application.ScreenUpdating = True: Application.EnableEvents = True: Application.DisplayAlerts = True
@@ -764,11 +753,11 @@ Public Sub MostrarAbasDados()
     Set ini = AbaPorNome("INICIO")
     If ini Is Nothing Then MsgBox "Rode OrganizarBase primeiro.", vbExclamation: Exit Sub
     For Each ws In ThisWorkbook.Worksheets
-        If ws.Tab.Color = CorGrupo("D") And ws.Visible <> xlSheetVisible Then mostrar = True
+        If ws.Tab.Color = CorGrupo("D") And Norm(ws.Name) <> "conferencia_dados" And ws.Visible <> xlSheetVisible Then mostrar = True
     Next ws
     If Not mostrar Then ini.Activate
     For Each ws In ThisWorkbook.Worksheets
-        If ws.Tab.Color = CorGrupo("D") Then ws.Visible = IIf(mostrar, xlSheetVisible, xlSheetHidden)
+        If ws.Tab.Color = CorGrupo("D") And Norm(ws.Name) <> "conferencia_dados" Then ws.Visible = IIf(mostrar, xlSheetVisible, xlSheetHidden)
     Next ws
 End Sub
 
@@ -834,26 +823,24 @@ End Function
 Private Function InfoAbas() As Collection
     Dim c As New Collection, feitas As New Collection, lista As Variant, p() As String, i As Long, lo As ListObject, ws As Worksheet, n As String
     lista = Array( _
-        "T_BCS|V|Unidades: qual BC atualizar ou conferir (SIM/NÃO) e o status|Toda rodada", _
-        "T_PARAM|V|Mês, pastas e opções da macro|Virada do mês", _
-        "T_AJUSTES|V|Lançamentos manuais que não vêm do Plano|Quando houver ajuste", _
-        "T_SALARIO_CARGO|V|Salário médio por unidade e cargo|Mudança de salário", _
+        "T_BCS|V|Unidades: qual BC atualizar ou conferir (SIM/NÃO) e o status|Toda rodada", "T_PARAM|V|Mês, pastas e opções da macro|Virada do mês", _
+        "T_AJUSTES|V|Lançamentos manuais que não vêm do Plano|Quando houver ajuste", "T_SALARIO_CARGO|V|Salário médio por unidade e cargo|Mudança de salário", _
         "=CONFERENCIA|R|DRE × A01: o que falta, por unidade e por tópico|Depois de cada rodada", _
-        "T_CONF_DET|R|As diferenças linha a linha, com filtro|Para investigar", _
-        "T_LOG|R|Tudo o que a última rodada mudou|Para investigar", _
+        "=EXEMPLOS|R|Como preencher cada aba, com cenários|Na dúvida ao preencher", _
+        "T_CONF_DET|R|As diferenças linha a linha, com filtro|Para investigar", "T_LOG|R|Tudo o que a última rodada mudou|Para investigar", _
         "EXCECOES|R|Linhas que não foram para nenhum BC; deve ficar vazia|Depois de cada rodada", _
         "CONF_ARQUIVOS|R|Arquivos do Plano lidos e contas que faltam|Depois de exportar", _
         "RESUMO|R|Totais por unidade, conta e mês|Para consulta", _
-        "T_UNID|C|Unidade do Plano -> unidade do BC|Unidade nova", _
-        "T_CONTAS|C|Conta contábil -> aba do BC|Conta nova", _
+        "T_UNID|C|Unidade do Plano -> unidade do BC|Unidade nova", "T_CONTAS|C|Conta contábil -> aba do BC|Conta nova", _
         "T_PECLD_UNID|C|Unidade do relatório CPC48 -> unidade do BC|Unidade nova", _
         "T_OCUP_UNID|C|Unidade do Power BI -> unidade do BC|Unidade nova", _
-        "OUTRAS_RECEITAS|D|Consulta: outras receitas|Nunca", _
-        "C_DIRETOS|D|Consulta: custos diretos|Nunca", _
-        "ROL|D|Consulta: receita líquida|Nunca", _
-        "PECLD|D|Consulta: provisão CPC48|Nunca", _
+        "OUTRAS_RECEITAS|D|Consulta: outras receitas|Nunca", "C_DIRETOS|D|Consulta: custos diretos|Nunca", _
+        "ROL|D|Consulta: receita líquida|Nunca", "PECLD|D|Consulta: provisão CPC48|Nunca", _
         "QUADRO_MO|D|Consulta: pessoas por cargo e cliente|Nunca", _
-        "T_CONF|D|Dados que alimentam a CONFERENCIA|Nunca")
+        "PLANO_DOCS|D|Consulta: lançamentos do Plano, já com unidade e destino|Nunca", _
+        "AJUSTES_MANUAIS|D|Consulta: os lançamentos da aba AJUSTES|Nunca", _
+        "PLANO_BRUTO|D|Consulta: os CSVs do Plano|Nunca", _
+        "T_CONF|X|Dados que alimentam a CONFERENCIA|Nunca")
     For i = LBound(lista) To UBound(lista)
         p = Split(lista(i), "|")
         Set ws = Nothing
@@ -885,7 +872,7 @@ End Function
 
 ' 3 linhas no topo da aba: nome, para que serve e o link para a INICIO (na 2ª vez só atualiza o texto)
 Private Function CabecalhoAba(ws As Worksheet, g As String, desc As String) As Boolean
-    Dim nc As Long, lo As ListObject, h As Long
+    Dim nc As Long, lo As ListObject, h As Long, k As Long
     On Error GoTo Sair
     If ws.ProtectContents Then Exit Function
     ws.Visible = xlSheetVisible
@@ -895,13 +882,25 @@ Private Function CabecalhoAba(ws As Worksheet, g As String, desc As String) As B
         ws.Rows("1:3").Insert
         ws.Rows("1:3").ClearFormats
     End If
-    nc = 8: h = 0
+    nc = 4: h = 0
     For Each lo In ws.ListObjects
         If lo.Range.Column + lo.Range.Columns.Count - 1 > nc Then nc = lo.Range.Column + lo.Range.Columns.Count - 1
         If h = 0 Or lo.Range.Row < h Then h = lo.Range.Row
+        If g <> "D" Then                                     ' PARAMETROS, detalhe e LOG têm formato próprio
+            Select Case UCase$(lo.Name)
+                Case "T_PARAM", "T_CONF_DET"
+                Case "T_LOG": FormatarLog lo
+                Case Else: AjustarColunas lo, 60
+            End Select
+        End If
     Next lo
     If nc > 30 Then nc = 30
     PintarTopo ws, nc, ws.Name, NomeGrupo(g) & ". " & desc & ".", g
+    k = LinhaExemplo(ws.Name)
+    If k > 0 Then
+        ws.Hyperlinks.Add Anchor:=ws.Range("B3"), Address:="", SubAddress:="'EXEMPLOS'!A" & k, TextToDisplay:="Ver exemplos de preenchimento " & ChrW(8594)
+        Celula ws.Range("B3"), "", True, 10, RGB(31, 78, 140)
+    End If
     ' congela até o cabeçalho da tabela, se ele estiver perto do topo
     If h > 0 And h <= 9 Then
         ActiveWindow.ScrollRow = 1: ActiveWindow.ScrollColumn = 1
@@ -913,6 +912,7 @@ Sair:
 End Function
 
 Private Sub PintarTopo(ws As Worksheet, nc As Long, titulo As String, desc As String, g As String)
+    ws.Range("A1:AD3").Interior.Pattern = xlNone                ' a faixa vai só até o fim da tabela
     With ws.Range(ws.Cells(1, 1), ws.Cells(1, nc))
         .Interior.Color = RGB(31, 50, 71)
         .VerticalAlignment = xlCenter
@@ -1111,7 +1111,7 @@ End Function
 
 ' T_PARAM: coluna Assunto, linhas em ordem de assunto e a coluna Valor em azul (nenhum valor muda)
 Private Function OrganizarParametros() As Boolean
-    Dim lo As ListObject, i As Long, cA As Long, cP As Long, cV As Long, a As String, ant As String, rg As Range
+    Dim lo As ListObject, i As Long, cA As Long, cP As Long, cV As Long, cE As Long, a As String, ant As String, rg As Range, nome As String
     On Error GoTo Sair
     Set lo = AcharTabela(ThisWorkbook, "T_PARAM")
     If lo Is Nothing Then Exit Function
@@ -1121,8 +1121,13 @@ Private Function OrganizarParametros() As Boolean
         lo.ListColumns.Add 1
         lo.ListColumns(1).Name = "Assunto"
         lo.ListColumns(1).DataBodyRange.NumberFormat = "General"
-        lo.ListColumns(1).Range.ColumnWidth = 32
     End If
+    If IdxCol(lo, "Exemplos") = 0 Then
+        lo.ListColumns.Add
+        lo.ListColumns(lo.ListColumns.Count).Name = "Exemplos"
+        lo.ListColumns(lo.ListColumns.Count).DataBodyRange.NumberFormat = "General"
+    End If
+    cE = IdxCol(lo, "Exemplos")
     cA = IdxCol(lo, "Assunto"): cP = IdxCol(lo, "Parâmetro"): cV = IdxCol(lo, "Valor")
     If cP = 0 Or cV = 0 Then Exit Function
     For i = 1 To lo.ListRows.Count
@@ -1147,10 +1152,346 @@ Private Function OrganizarParametros() As Boolean
             .Color = IIf(a <> ant, RGB(143, 163, 184), RGB(217, 222, 228))
         End With
         ant = a
+        nome = Txt(rg.Cells(1, cP).Value)
+        rg.Cells(1, cE).Value = ExemploParam(nome)
+        If Norm(nome) Like "*(aaaa.mm)*" And IsEmpty(rg.Cells(1, cV).Value) Then rg.Cells(1, cV).NumberFormat = "@"   ' 2026.10 não vira 2026,1
+        rg.Cells(1, cV).Errors(xlNumberAsText).Ignore = True
+        PorDica rg.Cells(1, cV), nome, ExemploParam(nome), OpcoesParam(nome)
     Next i
+    lo.ShowTableStyleRowStripes = False
+    For i = 1 To lo.ListColumns.Count
+        Select Case i
+            Case cA: lo.ListColumns(i).Range.ColumnWidth = 31
+            Case cP: lo.ListColumns(i).Range.ColumnWidth = 48
+            Case cV: lo.ListColumns(i).Range.ColumnWidth = 42
+            Case cE: lo.ListColumns(i).Range.ColumnWidth = 52
+            Case Else: lo.ListColumns(i).Range.ColumnWidth = 64
+        End Select
+    Next i
+    lo.DataBodyRange.WrapText = True
+    lo.DataBodyRange.VerticalAlignment = xlCenter
+    lo.HeaderRowRange.VerticalAlignment = xlCenter
+    lo.HeaderRowRange.EntireRow.RowHeight = 22
+    lo.DataBodyRange.EntireRow.AutoFit
     OrganizarParametros = True
 Sair:
 End Function
+
+'------------------------------------------------------------------------------------------
+' Exemplos de preenchimento (v21.2): aba EXEMPLOS (cenários por aba), coluna Exemplos na PARAMETROS e uma dica que
+' aparece ao clicar na célula (mensagem de entrada da validação de dados, até 255 caracteres).
+
+' cenários de cada tabela que o usuário preenche: "situação~como preencher~o que acontece", 1 por linha. Valores fictícios
+Private Function CenariosDe(nomeTab As String) As String
+    Dim s As String, L As String
+    L = vbLf
+    Select Case nomeTab
+    Case "T_BCS"
+        s = "Atualizar ou conferir uma unidade só~Atualizar = SIM nela e NÃO nas outras~As macros só abrem os BCs com SIM"
+        s = s & L & "Arquivo com o mês no nome~Arquivo do BC = CD ITAJAÍ 1 {AAMM}.xlsx~Em 2026.11 procura CD ITAJAÍ 1 2611.xlsx na pasta do mês"
+        s = s & L & "Nome do arquivo varia~Arquivo do BC = CD ITAJAÍ 1 *.xlsx~Usa o arquivo mais recente que começa assim"
+        s = s & L & "BC fora da pasta do mês~Arquivo do BC = C:\Pasta\CD ITAJAÍ 1 {AAMM}.xlsx~Usa o caminho completo"
+        s = s & L & "Status e Última atualização~Não preencher~A macro escreve o resultado da rodada"
+    Case "T_PARAM"
+        s = "Fechar só o mês atual~Mês dos BCs = 2026.11" & "; Atualizar a partir de = vazio~Só novembro muda; os meses anteriores ficam como estão"
+        s = s & L & "Corrigir também o mês anterior~Mês dos BCs = 2026.11; Atualizar a partir de = 2026.10~Outubro e novembro podem mudar"
+        s = s & L & "Continuar do que já preenchi na cópia~BC de partida = ÚLTIMA CÓPIA~A macro parte da cópia de trabalho e mantém o que está nela"
+        s = s & L & "Recomeçar do BC da pasta do mês~BC de partida = ORIGINAL~A cópia de trabalho atual vai para _versoes e a nova sai sem os ajustes feitos nela"
+        s = s & L & "Atualizar só algumas abas do BC~Abas que a macro atualiza = C_DIRETOS; ROL~As outras abas do BC não são tocadas"
+        s = s & L & "Enviar dois meses para a operação~Exportar a partir de = 2026.10 e clicar em Exportar C_DIRETOS na INICIO~Um arquivo por unidade, com outubro e novembro"
+        s = s & L & "Liberar conta que a unidade nunca usou~Contas liberadas sem histórico = CD SALVADOR|41102111~A conta entra só nessa unidade"
+        s = s & L & "Liberar a conta em todas as unidades~Contas liberadas sem histórico = *|41102111~Mais de uma conta: separar por ponto e vírgula"
+    Case "T_AJUSTES"
+        s = "Custo que não veio do Plano~Unidade BC = CD CURITIBA; Destino = C_DIRETOS; Código Conta = 41102106; Competência = 01/11/2026; Valor = -1.500,00~Entra como mais um lançamento de novembro. Custo é negativo"
+        s = s & L & "Estorno de um custo~Os mesmos dados, com Valor = 1.500,00 (positivo)~Reduz o custo do mês"
+        s = s & L & "Receita que não veio do Plano~Destino = OUTRAS RECEITAS; Código Conta = 42101201; Valor = 800,00~Entra na aba OUTRAS RECEITAS do BC"
+        s = s & L & "Linha incompleta~Sem Unidade BC, Destino ou Valor~A linha é ignorada"
+    Case "T_SALARIO_CARGO"
+        s = "Salário real da unidade~Unidade = CD CURITIBA; Cargo = CONFERENTE; Salário médio = 2.500,00; Fonte = RH 11/2026~Pesa o cargo no % de pessoas dessa unidade"
+        s = s & L & "Mesmo cargo em outra unidade~Outra linha, com a outra Unidade e o salário dela~Cada unidade usa só as suas linhas"
+        s = s & L & "Ainda sem o valor real~Preencher um valor de referência e Fonte = provisório~Funciona igual; a Fonte só avisa quem lê"
+        s = s & L & "Cargo repetido na mesma unidade~Deixar uma linha só~Se houver duas, vale a primeira"
+        s = s & L & "Cargo do quadro sem salário~Não preencher~O mês dessa unidade é rateado só pela quantidade de pessoas (aviso no LOG_BC)"
+    Case "T_UNID"
+        s = "Unidade nova~Unidade no Plano = o nome como vem no Plano; Unidade BC = CD CURITIBA~Os lançamentos passam a ir para esse BC"
+        s = s & L & "Dois nomes no Plano para o mesmo BC~Duas linhas com a mesma Unidade BC~Os lançamentos das duas somam no mesmo BC"
+        s = s & L & "Unidade sem linha aqui~-~Os lançamentos dela aparecem na EXCECOES e não vão para nenhum BC"
+    Case "T_CONTAS"
+        s = "Uma conta de custo~Código Conta = 41102111; Destino = C_DIRETOS~A conta vai para a aba C_DIRETOS dos BCs"
+        s = s & L & "Um grupo de contas~Código Conta = 311*; Destino = ROL~Todas as contas que começam com 311"
+        s = s & L & "Conta de receita~Código Conta = 42101201; Destino = OUTRAS RECEITAS~A conta vai para a aba OUTRAS RECEITAS"
+        s = s & L & "Conta nova que a unidade nunca usou~Cadastrar aqui e também em PARAMETROS > Contas liberadas sem histórico~Sem a liberação, a macro ignora a conta e avisa no LOG_BC"
+    Case "T_PECLD_UNID"
+        s = "Uma unidade com um local~Unidade BC = CD ITAJAÍ 5; Empresa = 5101; Loc.negócios = 0008~Traz do CPC48 só essa empresa e esse local"
+        s = s & L & "Uma unidade com dois locais~Duas linhas com a mesma Unidade BC e um Loc.negócios em cada~Soma os dois locais"
+    Case "T_OCUP_UNID"
+        s = "Nome no Power BI diferente do BC~Unidade BC = CD ITAJAÍ 4; NOME_UNIDADE = o nome como aparece no filtro do arquivo exportado~A ocupação desse arquivo vai para esse BC"
+        s = s & L & "Arquivo já começa com o nome do BC~Não precisa cadastrar (ex.: CD ITAJAÍ 4 - 2026.11.xlsx)~A unidade é reconhecida pelo nome do arquivo"
+    End Select
+    CenariosDe = s
+End Function
+
+Private Function TabelasComExemplo() As Variant
+    TabelasComExemplo = Array("T_BCS", "T_PARAM", "T_AJUSTES", "T_SALARIO_CARGO", "T_UNID", "T_CONTAS", "T_PECLD_UNID", "T_OCUP_UNID")
+End Function
+
+' aba EXEMPLOS: um bloco por aba de preenchimento. Refeita a cada OrganizarBase
+Private Sub MontarExemplos()
+    Dim ws As Worksheet, tabs As Variant, i As Long, lo As ListObject, r As Long
+    Set ws = AbaPorNome("EXEMPLOS")
+    If ws Is Nothing Then
+        Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+        ws.Name = "EXEMPLOS"
+    Else
+        If Txt(ws.Range("A1").Value) <> TIT_EXEMPLOS Then Err.Raise vbObjectError + 523, , "já existe uma aba EXEMPLOS que não foi criada por esta macro: renomeie essa aba"
+        LimparAba ws
+    End If
+    ws.Activate
+    ActiveWindow.FreezePanes = False
+    ActiveWindow.DisplayGridlines = False
+    ws.Columns("A").ColumnWidth = 40: ws.Columns("B").ColumnWidth = 66: ws.Columns("C").ColumnWidth = 66
+    PintarTopo ws, 3, TIT_EXEMPLOS, "Cenários por aba. Valores fictícios. Na própria aba, clique na célula para ver a dica.", "R"
+    r = 5
+    tabs = TabelasComExemplo()
+    For i = LBound(tabs) To UBound(tabs)
+        Set lo = AcharTabela(ThisWorkbook, CStr(tabs(i)))
+        If Not lo Is Nothing Then BlocoExemplos ws, lo.Parent.Name, CenariosDe(CStr(tabs(i))), r
+    Next i
+    ConfigurarImpressao ws
+End Sub
+
+Private Sub BlocoExemplos(ws As Worksheet, nomeAba As String, cenarios As String, ByRef r As Long)
+    Dim linhas() As String, p() As String, i As Long, k As Long
+    ws.Hyperlinks.Add Anchor:=ws.Cells(r, 1), Address:="", SubAddress:="'" & Replace(nomeAba, "'", "''") & "'!A1", TextToDisplay:=nomeAba
+    Celula ws.Cells(r, 1), "", True, 12, RGB(31, 78, 140)
+    Titulos ws, r + 1, 1, "Situação|Como preencher|O que acontece", RGB(68, 84, 106)
+    ws.Rows(r + 1).RowHeight = 20
+    r = r + 2
+    linhas = Split(cenarios, vbLf)
+    For i = LBound(linhas) To UBound(linhas)
+        p = Split(linhas(i), "~")
+        For k = 0 To 2
+            ws.Cells(r, k + 1).NumberFormat = "@"
+            Celula ws.Cells(r, k + 1), p(k), (k = 0), 10, RGB(34, 43, 54)
+            ws.Cells(r, k + 1).WrapText = True
+        Next k
+        ws.Cells(r, 2).Interior.Color = RGB(232, 240, 249)
+        ws.Rows(r).RowHeight = IIf(Len(p(1)) > 65 Or Len(p(2)) > 65 Or Len(p(0)) > 38, IIf(Len(p(1)) > 125 Or Len(p(2)) > 125, 44, 31), 19)
+        LinhaFina ws.Range(ws.Cells(r, 1), ws.Cells(r, 3))
+        r = r + 1
+    Next i
+    r = r + 1
+End Sub
+
+' linha do bloco de uma aba na EXEMPLOS (0 = não tem)
+Private Function LinhaExemplo(nomeAba As String) As Long
+    Dim ws As Worksheet, r As Long
+    Set ws = AbaPorNome("EXEMPLOS")
+    If ws Is Nothing Then Exit Function
+    For r = 5 To 150
+        If Txt(ws.Cells(r, 1).Value) = nomeAba And Txt(ws.Cells(r + 1, 1).Value) = "Situação" Then LinhaExemplo = r: Exit Function
+    Next r
+End Function
+
+' exemplos de cada parâmetro (coluna Exemplos da T_PARAM e dica da célula)
+Private Function ExemploParam(nome As String) As String
+    Dim n As String, L As String
+    n = Norm(nome): L = vbLf
+    If n Like "*(automatico)*" Then
+        ExemploParam = "Não preencher: a macro escreve aqui"
+    ElseIf n Like "mes dos bcs*" Then
+        ExemploParam = "2026.11 = BCs de novembro" & L & "vazio = pasta de mês mais recente"
+    ElseIf n Like "atualizar a partir de*" Then
+        ExemploParam = "vazio = só o mês do BC" & L & "2026.10 = de outubro até o mês do BC"
+    ElseIf n Like "abas que a macro*" Then
+        ExemploParam = "TODAS" & L & "C_DIRETOS; ROL = só essas duas" & L & "% MO UNIDADE = só o % de pessoas"
+    ElseIf n Like "bc de partida*" Then
+        ExemploParam = "ÚLTIMA CÓPIA = continua do que já foi preenchido" & L & "ORIGINAL = recomeça do BC da pasta do mês"
+    ElseIf n Like "exportar a partir de*" Then
+        ExemploParam = "vazio = só o mês do BC" & L & "2026.10 = de outubro até o mês do BC"
+    ElseIf n Like "exportar c_diretos*" Then
+        ExemploParam = "SIM = a Atualizar BCs já gera os arquivos" & L & "NÃO = só pelo botão Exportar C_DIRETOS"
+    ElseIf n Like "c_diretos para operacao*" Then
+        ExemploParam = "SIM = só o que falta identificar" & L & "NÃO = todas as linhas do período"
+    ElseIf n Like "preencher clientes*" Then
+        ExemploParam = "SIM = cria os meses que faltam na Principal" & L & "NÃO = não cria"
+    ElseIf n Like "preencher meses anteriores*" Then
+        ExemploParam = "NÃO = meses anteriores não mudam (recomendado)" & L & "SIM = preenche conta/mês que falta"
+    ElseIf n Like "principal: incluir*" Then
+        ExemploParam = "SIM = cliente novo com receita ganha linha" & L & "NÃO = só os clientes do mês anterior"
+    ElseIf n Like "% mo: criar*" Then
+        ExemploParam = "NÃO = não cria a aba" & L & "SIM = cria nos BCs que têm quadro"
+    ElseIf n Like "% mo: principal*" Then
+        ExemploParam = "vazio = não mexe na fórmula" & L & "2026.11 = usa o T_MOP de novembro em diante"
+    ElseIf n Like "pecld: so*" Then
+        ExemploParam = "NÃO = traz também anos anteriores em aberto" & L & "SIM = só documentos do ano"
+    ElseIf n Like "contas liberadas*" Then
+        ExemploParam = "CD SALVADOR|41102111 = uma unidade" & L & "*|41102111 = todas" & L & "mais de uma: separar por ;"
+    ElseIf n Like "conferencia dre*" Then
+        ExemploParam = "1 = mostra diferença acima de R$ 1" & L & "100 = só acima de R$ 100"
+    ElseIf n Like "pasta das exportacoes*" Then
+        ExemploParam = "Plano_Exportacoes = pasta ao lado da Base" & L & "C:\Pasta\Exportacoes = caminho completo"
+    ElseIf n Like "pasta dos bcs*" Then
+        ExemploParam = "{AAAA}\{AAAA.MM}\CD = 2026\2026.11\CD"
+    ElseIf n Like "pasta de saida*" Then
+        ExemploParam = "_BCs_atualizados\{AAAA.MM} = uma pasta por mês"
+    ElseIf n Like "pasta pecld*" Then
+        ExemploParam = "a pasta que fica acima das pastas de ano (2025, 2026...)"
+    ElseIf n Like "pasta da ocupacao*" Then
+        ExemploParam = "Ocupacao\{AAAA.MM} = uma pasta por mês" & L & "vazio = não preenche a OCUPAÇÃO"
+    ElseIf n Like "pasta de exportacao*" Then
+        ExemploParam = "vazio = Para_operacao, na pasta de saída" & L & "Operacao\{AAAA.MM} = outra pasta"
+    ElseIf n Like "pasta de retorno*" Then
+        ExemploParam = "vazio = a mesma pasta da exportação" & L & "Operacao\{AAAA.MM}\Retorno = outra pasta"
+    ElseIf n Like "pasta do quadro*" Then
+        ExemploParam = "Quadro_MO = pasta ao lado da Base" & L & "vazio = não mexe no % de pessoas"
+    ElseIf n Like "prefixo*" Then
+        ExemploParam = "plano_ = lê plano_41102106.csv"
+    ElseIf n Like "modo de gravacao*" Then
+        ExemploParam = "CÓPIA = não altera o BC original" & L & "ORIGINAL = salva por cima, com backup"
+    ElseIf n Like "versoes guardadas*" Then
+        ExemploParam = "3 = guarda as 3 últimas cópias de cada BC"
+    End If
+End Function
+
+' opções da lista suspensa de um parâmetro ("" = texto livre)
+Private Function OpcoesParam(nome As String) As String
+    Dim n As String
+    n = Norm(nome)
+    If n Like "bc de partida*" Then
+        OpcoesParam = "ORIGINAL,ÚLTIMA CÓPIA"
+    ElseIf n Like "modo de gravacao*" Then
+        OpcoesParam = "CÓPIA,ORIGINAL"
+    ElseIf n Like "exportar c_diretos*" Or n Like "c_diretos para operacao*" Or n Like "preencher*" Or n Like "principal: incluir*" _
+        Or n Like "% mo: criar*" Or n Like "pecld: so*" Then
+        OpcoesParam = "SIM,NÃO"
+    End If
+End Function
+
+' dica que aparece ao clicar na célula, com lista suspensa se houver opções. Valor fora da lista: avisa, mas deixa
+Private Sub PorDica(rg As Range, titulo As String, texto As String, opcoes As String)
+    On Error Resume Next                                     ' a dica é só ajuda: nunca para a macro
+    With rg.Validation
+        .Delete
+        If opcoes = "" Then
+            .Add Type:=xlValidateInputOnly
+        Else
+            .Add Type:=xlValidateList, AlertStyle:=xlValidAlertWarning, Formula1:=opcoes
+            .InCellDropdown = True
+            .ErrorTitle = "Valor fora da lista"
+            .ErrorMessage = "As opções são: " & Replace(opcoes, ",", ", ") & "."
+        End If
+        .IgnoreBlank = True
+        .InputTitle = Left$(titulo, 32)
+        .InputMessage = Left$(texto, 255)
+        .ShowInput = True
+    End With
+    On Error GoTo 0
+End Sub
+
+' dicas das colunas que o usuário preenche (a PARAMETROS tem uma por linha: OrganizarParametros)
+Private Sub PorDicasColunas()
+    Dim lista As Variant, i As Long, p() As String, lo As ListObject, c As Long
+    lista = Array( _
+        "T_BCS~Atualizar~SIM = as macros usam este BC" & vbLf & "NÃO = pula~SIM,NÃO", _
+        "T_BCS~Unidade BC~Nome da unidade, igual na DE-PARA. Ex.: CD ITAJAÍ 1~", _
+        "T_BCS~Arquivo do BC~CD ITAJAÍ 1 {AAMM}.xlsx = com o mês no nome" & vbLf & "CD ITAJAÍ 1 *.xlsx = o mais recente que começa assim" & vbLf & "C:\Pasta\arquivo.xlsx = caminho completo~", _
+        "T_AJUSTES~Unidade BC~Como na aba BCS. Ex.: CD CURITIBA~", _
+        "T_AJUSTES~Destino~Aba do BC que recebe o lançamento~C_DIRETOS,OUTRAS RECEITAS,ROL", _
+        "T_AJUSTES~Código Conta~8 números, sem pontos. Ex.: 41102106~", _
+        "T_AJUSTES~Competência~1º dia do mês. Ex.: 01/11/2026 = novembro~", _
+        "T_AJUSTES~Valor~-1.500,00 = custo" & vbLf & "1.500,00 = estorno de custo ou receita~", _
+        "T_SALARIO_CARGO~Unidade~Como na aba BCS. Ex.: CD CURITIBA~", _
+        "T_SALARIO_CARGO~Cargo~Como no arquivo do quadro. Ex.: CONFERENTE. Acento e maiúscula não importam~", _
+        "T_SALARIO_CARGO~Salário médio~Ex.: 2.500,00" & vbLf & "vazio = o mês é rateado só pela quantidade de pessoas~", _
+        "T_SALARIO_CARGO~Fonte~Só informativo. Ex.: RH 11/2026 ou provisório~", _
+        "T_UNID~Unidade no Plano~O nome exatamente como vem no Plano~", _
+        "T_UNID~Unidade BC~Como na aba BCS. Ex.: CD CURITIBA~", _
+        "T_CONTAS~Código Conta~41102111 = uma conta" & vbLf & "311* = todas que começam com 311~", _
+        "T_CONTAS~Destino~Aba do BC que recebe a conta~C_DIRETOS,OUTRAS RECEITAS,ROL", _
+        "T_PECLD_UNID~Empresa~4 números. Ex.: 5101~", _
+        "T_PECLD_UNID~Loc.negócios~4 números. Ex.: 0008. Dois locais: duas linhas~", _
+        "T_OCUP_UNID~NOME_UNIDADE~O nome como aparece no filtro do arquivo do Power BI~")
+    For i = LBound(lista) To UBound(lista)
+        p = Split(lista(i), "~")
+        Set lo = AcharTabela(ThisWorkbook, p(0))
+        If Not lo Is Nothing Then
+            c = IdxCol(lo, p(1))
+            If c > 0 And Not lo.DataBodyRange Is Nothing Then PorDica lo.ListColumns(c).DataBodyRange, p(1), p(2), p(3)
+        End If
+    Next i
+End Sub
+
+'------------------------------------------------------------------------------------------
+' largura das colunas pelo conteúdo, até maxLarg; acima disso o texto quebra na célula em vez de vazar ou ser cortado
+Private Sub AjustarColunas(lo As ListObject, maxLarg As Double)
+    Dim i As Long, w As Double, rg As Range, quebra As Boolean
+    On Error Resume Next                                     ' só aparência
+    lo.QueryTable.AdjustColumnWidth = False                  ' o Power Query não desfaz a largura ao atualizar
+    lo.HeaderRowRange.WrapText = False
+    For i = 1 To lo.ListColumns.Count
+        Set rg = lo.ListColumns(i).Range
+        rg.WrapText = False
+        rg.Columns.AutoFit
+        w = rg.ColumnWidth + 3                               ' + a seta do filtro
+        If w < 12 Then w = 12
+        If w > maxLarg Then
+            w = maxLarg: quebra = True
+            lo.ListColumns(i).DataBodyRange.WrapText = True
+        End If
+        rg.ColumnWidth = w
+    Next i
+    lo.HeaderRowRange.VerticalAlignment = xlCenter
+    lo.HeaderRowRange.EntireRow.RowHeight = 22
+    If Not lo.DataBodyRange Is Nothing Then
+        lo.DataBodyRange.VerticalAlignment = xlCenter
+        If quebra Or lo.ListRows.Count < 3000 Then lo.DataBodyRange.EntireRow.AutoFit
+    End If
+    On Error GoTo 0
+End Sub
+
+Private Sub FormatarDetalhe(lo As ListObject)
+    Dim i As Long
+    On Error Resume Next
+    lo.ListColumns(2).DataBodyRange.NumberFormat = "mm/yyyy"
+    For i = 6 To 8
+        lo.ListColumns(i).DataBodyRange.NumberFormat = "#,##0.00;[Red]-#,##0.00"
+    Next i
+    ApagarTituloAntigo lo
+    AjustarColunas lo, 100
+    On Error GoTo 0
+End Sub
+
+Private Sub FormatarDadosConf(lo As ListObject)
+    On Error Resume Next
+    lo.ListColumns(3).DataBodyRange.NumberFormat = "mm/yyyy"
+    lo.ListColumns(5).DataBodyRange.NumberFormat = "#,##0.00"
+    lo.ListColumns(9).DataBodyRange.NumberFormat = "dd/mm/yyyy hh:mm"
+    ApagarTituloAntigo lo
+    AjustarColunas lo, 60
+    lo.DataBodyRange.WrapText = False
+    lo.DataBodyRange.EntireRow.RowHeight = 18
+    On Error GoTo 0
+End Sub
+
+' título da v20, 2 linhas acima da tabela: o cabeçalho novo já diz o mesmo
+Private Sub ApagarTituloAntigo(lo As ListObject)
+    Dim c As Range
+    If lo.HeaderRowRange.Row < 6 Then Exit Sub
+    Set c = lo.HeaderRowRange.Cells(1, 1).Offset(-2, 0)
+    If Txt(c.Value) Like "Conferência DRE*" Or Txt(c.Value) Like "Diferença A01*" Or Txt(c.Value) Like "Dados da aba CONFERENCIA*" Then c.ClearContents
+End Sub
+
+Private Sub FormatarLog(lo As ListObject)
+    On Error Resume Next
+    lo.ListColumns(6).DataBodyRange.NumberFormat = "#,##0;-#,##0;""–"""
+    lo.ListColumns(8).DataBodyRange.NumberFormat = "#,##0;-#,##0;""–"""
+    lo.ListColumns(7).DataBodyRange.NumberFormat = "#,##0.00;[Red]-#,##0.00;""–"""
+    lo.ListColumns(9).DataBodyRange.NumberFormat = "#,##0.00;[Red]-#,##0.00;""–"""
+    lo.ListColumns(10).DataBodyRange.NumberFormat = "#,##0.00;[Red]-#,##0.00;""–"""
+    AjustarColunas lo, 110
+    On Error GoTo 0
+End Sub
 
 '------------------------------------------------------------------------------------------
 ' tópico da diferença, pela 1ª causa provável (texto de CausaDRE)
@@ -1222,6 +1563,8 @@ Private Sub MontarPainelConf()
     SepararDadosConf
     Set loC = TabelaConferencia("CONFERENCIA_DADOS", "T_CONF", CAB_CONF, "Dados da aba CONFERENCIA (1 linha por unidade). Não mexer.")
     Set loD = TabelaConferencia("CONFERENCIA_DETALHE", "T_CONF_DET", CAB_DET, "Diferença A01 - DRE por linha da DRE e mês (a DRE é a soma da Principal).")
+    FormatarDadosConf loC
+    FormatarDetalhe loD
     Set loB = AcharTabela(ThisWorkbook, "T_BCS")
     If Not loB Is Nothing Then
         For i = 1 To loB.ListRows.Count
@@ -4398,6 +4741,7 @@ Private Sub GravarLog()
     Set lo = AcharTabela(ThisWorkbook, "T_LOG")
     If lo Is Nothing Then Exit Sub
     Set ws = lo.Parent
+    LimparFiltroTab lo
     ' substitui o log anterior
     If Not lo.DataBodyRange Is Nothing Then n0 = lo.ListRows.Count
     lo.Resize lo.HeaderRowRange.Resize(mNLog + 1)
@@ -4408,6 +4752,7 @@ Private Sub GravarLog()
     Next i
     lo.DataBodyRange.Columns(4).NumberFormat = "@"
     lo.DataBodyRange.Value = arr
+    FormatarLog lo
 End Sub
 
 '------------------------------------------------------------------------------------------
@@ -4627,6 +4972,7 @@ End Sub
 ' cria na T_PARAM as linhas de escolha que ainda não existem (nunca muda o valor de uma linha que já existe)
 Private Sub GarantirParametros()
     GarantirTabelasMO                                        ' aba MO_SALARIOS com a T_SALARIO_CARGO (v19)
+    CriarParamSeFaltar "Atualizar a partir de (AAAA.MM)", "", "1º mês que a macro pode mudar no BC; vazio = só o mês do BC (os anteriores ficam como estão)"
     CriarParamSeFaltar "Contas liberadas sem histórico", "", "UNIDADE|conta; ... entram no BC mesmo sem histórico na aba (ex.: CD SALVADOR|41102111). *|conta = todas as unidades"
     CriarParamSeFaltar "Abas que a macro atualiza", "TODAS", "TODAS ou só algumas, separadas por ; (OUTRAS RECEITAS; C_DIRETOS; ROL; PECLD; PRINCIPAL; OCUPAÇÃO; % MO UNIDADE). As outras abas do BC ficam como estão"
     CriarParamSeFaltar "BC de partida (modo CÓPIA)", "ORIGINAL", "ORIGINAL = parte do BC da pasta do mês. ÚLTIMA CÓPIA = parte da cópia de trabalho <BC>_ATUALIZADO da pasta de saída, com o que já foi preenchido nela"
@@ -4648,26 +4994,35 @@ Private Sub GarantirParametros()
 End Sub
 
 Private Sub CriarParamSeFaltar(nome As String, valor As String, descricao As String)
-    Dim lo As ListObject, i As Long, cP As Long, cV As Long, cD As Long
+    Dim lo As ListObject, i As Long, cP As Long, cV As Long, cD As Long, cA As Long, cE As Long
     Set lo = AcharTabela(ThisWorkbook, "T_PARAM")
     If lo Is Nothing Then Exit Sub
     cP = IdxCol(lo, "Parâmetro"): cV = IdxCol(lo, "Valor")
     If cP = 0 Or cV = 0 Then Exit Sub
+    cA = IdxCol(lo, "Assunto"): cE = IdxCol(lo, "Exemplos")
+    For i = 1 To lo.ListColumns.Count                  ' 1ª coluna que não é nenhuma dessas = descrição
+        If i <> cP And i <> cV And i <> cA And i <> cE Then cD = i: Exit For
+    Next i
     If Not lo.DataBodyRange Is Nothing Then
         For i = 1 To lo.ListRows.Count
-            If Norm(CStr(lo.DataBodyRange.Cells(i, cP).Value)) = Norm(nome) Then Exit Sub
+            If Norm(CStr(lo.DataBodyRange.Cells(i, cP).Value)) = Norm(nome) Then
+                If cD > 0 Then                         ' descrição vazia: preenche (o valor nunca muda)
+                    If Trim$(Txt(lo.DataBodyRange.Cells(i, cD).Value)) = "" Then lo.DataBodyRange.Cells(i, cD).Value = descricao
+                End If
+                Exit Sub
+            End If
         Next i
     End If
-    For i = 1 To lo.ListColumns.Count                  ' 1ª coluna que não é Parâmetro nem Valor = descrição
-        If i <> cP And i <> cV And Norm(lo.ListColumns(i).Name) <> "assunto" Then cD = i: Exit For
-    Next i
     With lo.ListRows.Add
         .Range.Cells(1, cP).Value = nome
         .Range.Cells(1, cV).NumberFormat = "@"
         .Range.Cells(1, cV).Value = valor
         If cD > 0 Then .Range.Cells(1, cD).Value = descricao
-        cD = IdxCol(lo, "Assunto")
-        If cD > 0 Then .Range.Cells(1, cD).Value = AssuntoParam(nome)
+        If cA > 0 Then .Range.Cells(1, cA).Value = AssuntoParam(nome)
+        If cE > 0 Then
+            .Range.Cells(1, cE).Value = ExemploParam(nome)
+            PorDica .Range.Cells(1, cV), nome, ExemploParam(nome), OpcoesParam(nome)
+        End If
     End With
 End Sub
 

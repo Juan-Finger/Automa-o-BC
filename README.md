@@ -150,8 +150,10 @@ O que falta para cada unidade bater com a A01, por linha da DRE e mês.
 - separa as abas por cor: azul = você preenche; verde = resultado (só ler); laranja = de-para e cadastros; cinza = consultas, ocultas (`MostrarAbasDados` mostra e oculta);
 - coloca 3 linhas no topo de cada aba (nome, para que serve, link para a `INICIO`). Aba que não é da automação fica como está;
 - na `PARAMETROS`, cria a coluna `Assunto` e agrupa as linhas por ela; a coluna `Valor` fica azul.
+- **exemplos de preenchimento** (v21.2): aba `EXEMPLOS` com cenários por aba (link no topo de cada aba de preenchimento e de cadastro), coluna `Exemplos` na `PARAMETROS` e uma dica que aparece ao clicar na célula, com lista suspensa onde há opções fixas (valor fora da lista avisa, mas é aceito). Para mudar os textos: `CenariosDe`, `ExemploParam` e `PorDicasColunas` no módulo;
+- ajusta a largura das colunas ao conteúdo; texto longo quebra na célula (v21.2). O `LOG_BC` e a conferência são formatados de novo a cada rodada.
 
-Não muda dados, nomes de abas nem valores de parâmetros. Sem impressora disponível, só a configuração de impressão das abas fica de fora (v21.1). Se der erro no meio: feche a Base sem salvar. `VerDetalheUnidade` (botão da `CONFERENCIA`) abre o detalhe filtrado na unidade escolhida.
+Não muda dados, nomes de abas nem valores de parâmetros (cria as linhas de parâmetro que faltarem e preenche observação vazia). Sem impressora disponível, só a configuração de impressão das abas fica de fora (v21.1). Se der erro no meio: feche a Base sem salvar. `VerDetalheUnidade` (botão da `CONFERENCIA`) abre o detalhe filtrado na unidade escolhida.
 
 ## Encoding
 
